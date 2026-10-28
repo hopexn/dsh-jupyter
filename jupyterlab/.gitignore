@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# JupyterLab / JS build artifacts
+node_modules/
+lib/
+tsconfig.tsbuildinfo
+dsh_jupyterlab/labextension/
+yarn.lock
+
+# Local development
+.DS_Store
+tests/e2e/.tmp/
+*.log
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# E2E snapshots
+tests/e2e/artifacts/

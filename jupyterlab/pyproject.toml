@@ -1,0 +1,79 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dsh-jupyterlab"
+version = "0.4.3"
+description = "A DeepSeek notebook copilot for JupyterLab with native notebook editing preserved"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "dsh-jupyterlab contributors" }]
+keywords = ["jupyter", "jupyterlab", "deepseek", "notebook", "ai"]
+classifiers = [
+  "Framework :: Jupyter",
+  "Framework :: Jupyter :: JupyterLab",
+  "Framework :: Jupyter :: JupyterLab :: 4",
+  "Framework :: Jupyter :: JupyterLab :: Extensions",
+  "Framework :: Jupyter :: JupyterLab :: Extensions :: Prebuilt",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+  "jupyter_server>=2.10",
+  "httpx>=0.27",
+]
+
+[project.scripts]
+dsh-jupyterlab-setup = "dsh_jupyterlab.install:main"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.entry-points."jupyter_server.extension"]
+dsh_jupyterlab = "dsh_jupyterlab"
+
+[project.urls]
+Homepage = "https://github.com/hopexn/dsh-jupyter/tree/main/jupyterlab"
+Issues = "https://github.com/hopexn/dsh-jupyter/issues"
+Repository = "https://github.com/hopexn/dsh-jupyter"
+
+[tool.hatch.build.targets.wheel]
+packages = ["dsh_jupyterlab"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"jupyter-config/jupyter_server_config.d/dsh_jupyterlab.json" = "dsh_jupyterlab-0.4.3.data/data/etc/jupyter/jupyter_server_config.d/dsh_jupyterlab.json"
+"dsh_jupyterlab/labextension" = "dsh_jupyterlab-0.4.3.data/data/share/jupyter/labextensions/dsh-jupyterlab"
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["dsh_jupyterlab/labextension"]
+include = [
+  "/dsh_jupyterlab",
+  "/src",
+  "/style",
+  "/tests",
+  "/docs",
+  "/examples",
+  "/package.json",
+  "/pyproject.toml",
+  "/README.md",
+  "/README.zh-CN.md",
+  "/AGENTS.md",
+  "/LICENSE",
+  "/install.json",
+  "/shims",
+  "/jupyter-config",
+  "/tsconfig.json",
+  "/webpack.config.js",
+  "/.npmrc",
+  "/THIRD_PARTY_NOTICES.md",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["dsh_jupyterlab/tests"]
+asyncio_mode = "auto"

@@ -1,0 +1,108 @@
+{
+  "name": "dsh-jupyterlab",
+  "version": "0.4.3",
+  "description": "DeepSeek notebook copilot for JupyterLab: chat-driven edits alongside native notebook editing.",
+  "keywords": [
+    "jupyter",
+    "jupyterlab",
+    "jupyterlab-extension",
+    "deepseek",
+    "notebook",
+    "ai"
+  ],
+  "homepage": "https://github.com/hopexn/dsh-jupyter/tree/main/jupyterlab",
+  "bugs": {
+    "url": "https://github.com/hopexn/dsh-jupyter/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hopexn/dsh-jupyter.git",
+    "directory": "jupyterlab"
+  },
+  "license": "MIT",
+  "author": {
+    "name": "dsh-jupyterlab contributors"
+  },
+  "files": [
+    "lib/**/*.{js,d.ts,js.map}",
+    "style/index.css",
+    "style/index.js",
+    "style/dsh-tokens.css",
+    "shims/*.js"
+  ],
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "style": "style/index.css",
+  "sideEffects": [
+    "style/*.css",
+    "style/index.js"
+  ],
+  "scripts": {
+    "build": "npm run build:lib && npm run build:labextension:dev",
+    "build:prod": "npm run clean && npm run build:lib:prod && npm run build:labextension",
+    "build:labextension": "jupyter labextension build .",
+    "build:labextension:dev": "jupyter labextension build --development True .",
+    "build:lib": "tsc --sourceMap",
+    "build:lib:prod": "tsc",
+    "clean": "rimraf lib tsconfig.tsbuildinfo",
+    "clean:labextension": "rimraf dsh_jupyterlab/labextension",
+    "clean:all": "npm run clean && npm run clean:labextension",
+    "eslint": "eslint . --ext .ts,.tsx --fix",
+    "eslint:check": "eslint . --ext .ts,.tsx",
+    "install:extension": "npm run build",
+    "watch": "tsc -w --sourceMap"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-client-store": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-util-code-language": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-util-workspace-path": "0.2.1-rc.2",
+    "@jupyterlab/application": "^4.5.0",
+    "@jupyterlab/apputils": "^4.5.0",
+    "@jupyterlab/cells": "^4.5.0",
+    "@jupyterlab/coreutils": "^6.5.0",
+    "@jupyterlab/notebook": "^4.5.0",
+    "@jupyterlab/services": "^7.5.0",
+    "@jupyterlab/ui-components": "^4.5.0",
+    "@shikijs/langs": "^4.5.0",
+    "anser": "^2.3.5",
+    "clsx": "^2.1.1",
+    "diff": "^9.0.0",
+    "immer": "^11.1.21",
+    "katex": "^0.18.11",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "mdast-util-math": "^3.0.0",
+    "micromark-core-commonmark": "^2.0.4",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-extension-math": "^3.1.0",
+    "micromark-factory-space": "^2.1.0",
+    "micromark-util-character": "^2.1.1",
+    "micromark-util-classify-character": "^2.0.1",
+    "micromark-util-sanitize-uri": "^2.0.1",
+    "micromark-util-symbol": "^2.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "shiki": "^4.5.0",
+    "simple-icons": "^16.31.0",
+    "zustand": "^5.0.15"
+  },
+  "devDependencies": {
+    "@jupyterlab/builder": "^4.5.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@typescript-eslint/eslint-plugin": "^7.18.0",
+    "@typescript-eslint/parser": "^7.18.0",
+    "eslint": "^8.57.1",
+    "eslint-config-prettier": "^9.1.0",
+    "eslint-plugin-prettier": "^5.2.1",
+    "prettier": "^3.3.3",
+    "rimraf": "^5.0.10",
+    "typescript": "~5.9.2"
+  },
+  "jupyterlab": {
+    "extension": true,
+    "outputDir": "dsh_jupyterlab/labextension",
+    "webpackConfig": "./webpack.config.js"
+  }
+}
