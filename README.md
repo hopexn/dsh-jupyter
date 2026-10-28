@@ -143,6 +143,36 @@ The notebook panel:
 - **Panel notes arrive at the next step** — they are context for the next request, not chat messages.
 - Kernels keep running when a conversation ends; shut them down with `jupyter_kernel`.
 
+## The other direction: a JupyterLab extension
+
+This repository also contains a **JupyterLab 4 extension** in [`jupyterlab/`](jupyterlab/README.md).
+It goes the opposite way: instead of bringing Jupyter into DeepSeek Harness, it puts a DeepSeek
+assistant in JupyterLab's right sidebar. The agent reads, inserts, edits and runs **the notebook you
+are actually looking at**, through JupyterLab's own cell model, so native editing stays untouched —
+double-click to edit, `Esc` to leave, `Shift+Enter` to run. Conversations, attachments,
+model/effort choice and usage are kept per notebook and survive a page refresh. The DeepSeek API key
+lives only on the Jupyter server, never in the browser.
+
+Shortest install, from the `jupyterlab/` package (Python ≥ 3.10, JupyterLab 4.5+; Node.js for the
+build):
+
+```bash
+cd jupyterlab
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install "jupyterlab>=4.5" -e .
+npm install && npm run build:prod
+dsh-jupyterlab-setup
+```
+
+Then set `DEEPSEEK_API_KEY`, start JupyterLab, and open **DeepSeek** from the notebook toolbar or the
+right sidebar. The prebuilt-wheel install, configuration and limitations are in
+[`jupyterlab/README.md`](jupyterlab/README.md).
+
+The two products are independent: this plugin does not need the extension, the extension does not
+need this plugin, and neither installs the other. Architecture and constraints for the extension are
+in [`jupyterlab/docs/ARCHITECTURE.md`](jupyterlab/docs/ARCHITECTURE.md) and
+[`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md).
+
 ## For developers
 
 Design notes, repository layout, development constraints and the verification commands live in

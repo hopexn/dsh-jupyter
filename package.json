@@ -5,6 +5,11 @@
   "type": "module",
   "description": "JupyterLab/Jupyter Server connector: several servers, persistent remote kernels, notebook panel",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hopexn/dsh-jupyter.git"
+  },
+  "homepage": "https://github.com/hopexn/dsh-jupyter#readme",
   "main": "lib/index.js",
   "scripts": {
     "test": "node scripts/test-all.mjs",

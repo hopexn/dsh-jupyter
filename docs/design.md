@@ -8,6 +8,14 @@
 
 面向用户的用法（怎么装、怎么连、有哪些工具）在 `README.md`，不在这里重复。
 
+> **边界：本文只描述仓库根目录的 DSH 插件**（`lib/*.js`、`test/*.mjs`）。`jupyterlab/` 里的
+> JupyterLab 扩展是另一个独立包：它的设计见
+> [`jupyterlab/docs/ARCHITECTURE.md`](../jupyterlab/docs/ARCHITECTURE.md)、
+> [`COMPONENTS.md`](../jupyterlab/docs/COMPONENTS.md)、
+> [`TESTING.md`](../jupyterlab/docs/TESTING.md)，约束见
+> [`jupyterlab/AGENTS.md`](../jupyterlab/AGENTS.md)。两半互不依赖：本文的模块、符号、测试与路由
+> 都不涉及 `jupyterlab/`，那边的构建产物也不会出现在根目录的验证里。
+
 ---
 
 ## 0. 索引：想改什么 → 从哪里开始

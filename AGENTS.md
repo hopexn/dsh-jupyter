@@ -21,6 +21,9 @@
 
 设计稿与代码不一致时，**以代码为准**，然后修设计稿。
 
+`jupyterlab/` 是另一个包：改它之前读 [`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md) 的文档索引，
+不要拿本文的 `lib/*.js` 地图去找它。
+
 ## 文档分工
 
 | 文件 | 面向谁 | 什么时候改 |
@@ -29,9 +32,21 @@
 | `docs/design.md` | 改代码的人 | **结构**变了：模块、路由、符号、预算常量、事件类型 |
 | `docs/performance-review.md` | 判断性能的人 | 有新的测量或决策；只追加，不改写历史结论 |
 | `docs/dsh-client-plugin-contract.md` | 查宿主契约的人 | 从发布包摘录的参考资料，不随本仓库演进 |
+| `jupyterlab/README.md` / `jupyterlab/README.zh-CN.md` | JupyterLab 扩展的用户 | 扩展的安装、配置、能力、限制变了；双语同步 |
+| `jupyterlab/docs/*.md` | 改 JupyterLab 扩展的人 | 扩展的架构、组件、设计、测试；索引见 `jupyterlab/AGENTS.md` |
+| `jupyterlab/AGENTS.md` | 改 JupyterLab 扩展的 agent | 扩展的约束总览与验收入口 |
 | `AGENTS.md` | 本文件 | 工作方式变了才改 |
 
 ## 仓库形态
+
+一个仓库，两个方向，两个**互不依赖**的包：根目录是 DSH 插件（纯 JS，无构建），`jupyterlab/` 是
+JupyterLab 扩展（TypeScript + React 前端 + Python Server extension，自带 npm/pip 构建与 Playwright
+E2E）。装一个不会带上另一个，改一个也不需要构建另一个。
+
+`jupyterlab/` 有自己的包清单、构建与测试命令，约束见 [`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md)；
+本文件下面的「不能破的约束」和离线五套只针对根目录插件，**不要套到 `jupyterlab/` 上**。
+
+根目录插件的文件：
 
 ```
 lib/index.js     Cordis 插件：Config、系统提示、五个工具
@@ -49,11 +64,14 @@ lib/routes.js    四条同源路由 + SSE
 lib/client.js    浏览器半边（工厂字符串，无构建、无 JSX）
 ```
 
-**两半的生效方式不同**：宿主半边（`index/runtime/server/transport/dns-cache/websocket/kernel/
-notebook/ipynb/assets/routes`）改完要**重启 DeepSeek Harness**；浏览器半边（`client.js`）刷新
-页面即可。先确认自己在改哪一半，否则会以为改动没生效。
+根目录插件内部又分两半，**生效方式不同**：宿主半边（`index/runtime/server/transport/dns-cache/
+websocket/kernel/notebook/ipynb/assets/routes`）改完要**重启 DeepSeek Harness**；浏览器半边
+（`client.js`）刷新页面即可。先确认自己在改哪一半，否则会以为改动没生效。
 
-## 不能破的约束
+## 不能破的约束（根目录插件）
+
+下面 13 条只针对根目录的 DSH 插件；`jupyterlab/` 的约束在
+[`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md)，两套不要混用。
 
 1. **不引入依赖，不引入构建步骤。** 客户端只能 `require('react')`，没有 JSX、没有 npm 包、
    没有 bundler。高亮、Markdown、HTML 清洗都是手写的，这是有意的。
@@ -137,9 +155,27 @@ ln -s <extracted-dsh-packages>/node_modules node_modules
 `JUPYTER_TEST_URL` 存在时加入。只改渲染或面板行为时，离线五套够了；动了协议、认证、路由注册、
 生命周期，必须跑 `e2e`（密码认证路径也要跑，它覆盖登录表单、XSRF 与 cookie）。
 
+### `jupyterlab/`（JupyterLab 扩展）
+
+另一个包、另一套工具链：上面这些命令**不覆盖它**。改动 `jupyterlab/` 后按下面这些入口验证——
+前置环境（独立 `.venv`、labextension 构建）与验收底线见
+[`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md)，这里不重复：
+
+```bash
+cd jupyterlab
+
+npx tsc --noEmit             # 类型检查
+npm run build:prod           # tsc + jupyter labextension build
+pytest -q                    # Python Server extension
+python tests/e2e/run_e2e.py  # Playwright E2E：真 JupyterLab + mock DeepSeek
+```
+
+只改文档不需要跑 E2E；任何代码改动至少 `tsc --noEmit` + `pytest -q`，动了 UI、工具、焦点、
+附件或打包再加 `tests/e2e/run_e2e.py`。
+
 ## 开发环境与本机便利（都不是产品功能）
 
-- **两半的生效方式**见上文「仓库形态」：宿主半边重启、浏览器半边刷新。
+- **根目录插件两半的生效方式**见上文「仓库形态」：宿主半边重启、浏览器半边刷新。
 - **`.local` 名字每个进程要付一次慢解析。** macOS 上 mDNS 解析 `*.local` 约 5 秒；插件在挂载时
   预热并缓存。想连这一次也省掉，可以用 `/etc/hosts` 别名：
   `sudo scripts/alias-host.sh jupyterbox 10.0.0.10`（幂等、改前备份），然后把地址写成

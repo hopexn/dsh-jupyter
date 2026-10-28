@@ -136,6 +136,31 @@ Cookie 仍然被重定向，说明网关不接受这种重放——请改用可�
 - **面板提示在下一步才到达**——它是下一个请求的上下文，不是聊天消息。
 - 对话结束时内核仍留着；用 `jupyter_kernel` 关掉。
 
+## 另一个方向：JupyterLab 扩展
+
+本仓库里还有一份 **JupyterLab 4 扩展**，在 [`jupyterlab/`](jupyterlab/README.zh-CN.md)。方向正好
+相反：不是把 Jupyter 接进 DeepSeek Harness，而是把 DeepSeek 助手放进 JupyterLab 的右侧边栏。它
+通过 JupyterLab 自己的 cell model 读取、插入、修改并运行**你正在看的那本笔记本**，原生编辑完全
+不受影响——双击编辑、`Esc` 退出、`Shift+Enter` 运行。对话、附件、模型/推理等级选择与用量按笔记本
+保存，刷新页面后仍在。DeepSeek API key 只留在 Jupyter 服务器侧，浏览器拿不到。
+
+最短安装（在 `jupyterlab/` 里；需要 Python ≥ 3.10、JupyterLab 4.5+，构建时还要 Node.js）：
+
+```bash
+cd jupyterlab
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install "jupyterlab>=4.5" -e .
+npm install && npm run build:prod
+dsh-jupyterlab-setup
+```
+
+然后设置 `DEEPSEEK_API_KEY`、启动 JupyterLab，从笔记本工具栏或右侧栏打开 **DeepSeek**。预编译
+wheel 的安装方式、配置项与限制见 [`jupyterlab/README.zh-CN.md`](jupyterlab/README.zh-CN.md)。
+
+两件产品互不依赖：根目录插件不需要这个扩展，扩展也不需要根目录插件，装一个不会带上另一个。扩展的
+架构与约束见 [`jupyterlab/docs/ARCHITECTURE.md`](jupyterlab/docs/ARCHITECTURE.md) 和
+[`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md)。
+
 ## 给开发者
 
 设计说明、仓库结构、开发约束和验证命令都在 [`AGENTS.md`](AGENTS.md) 和
