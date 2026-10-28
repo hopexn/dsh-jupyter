@@ -3,3 +3,22 @@ node_modules
 .DS_Store
 *.log
 .workbuddy/
+
+# jupyterlab/ — the JupyterLab extension is its own npm + pip package.
+# Its own .gitignore covers the details; these keep the root safe if that file
+# changes. Never use a bare `lib/` here: the root lib/ is source.
+# node_modules may be a symlink, so it is listed without a trailing slash.
+jupyterlab/node_modules
+jupyterlab/lib/
+jupyterlab/dsh_jupyterlab/labextension/
+jupyterlab/.venv/
+jupyterlab/dist/
+jupyterlab/build/
+jupyterlab/*.egg-info/
+jupyterlab/tests/e2e/artifacts/
+jupyterlab/tests/e2e/.tmp/
+jupyterlab/**/__pycache__/
+jupyterlab/**/*.py[cod]
+jupyterlab/.pytest_cache/
+jupyterlab/*.tsbuildinfo
+jupyterlab/**/*.tsbuildinfo
