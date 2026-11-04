@@ -499,7 +499,14 @@ function ChatPanel({ controller }: ChatPanelProps): JSX.Element {
             data-testid="conversation-trigger"
           >
             <IconListPenOutlineMedium size={14} />
-            <span className="dsh-thread-title">
+            <span
+              className="dsh-thread-title"
+              title={
+                state.threadsLoading
+                  ? undefined
+                  : (state.activeConversationTitle ?? '新对话')
+              }
+            >
               {state.threadsLoading
                 ? '正在载入对话…'
                 : (state.activeConversationTitle ?? '新对话')}
@@ -1155,7 +1162,9 @@ function ToolCard({ part }: { part: ToolPart }): JSX.Element {
           <Icon size={14} />
         </span>
         <span className="dsh-tool-label">{part.label}</span>
-        <span className="dsh-tool-summary">{part.summary ?? ''}</span>
+        <span className="dsh-tool-summary" title={part.summary ?? undefined}>
+          {part.summary ?? ''}
+        </span>
         <StateDot state={state} size={11} />
         {part.detail && (
           <IconChevronDownOutlineMedium
@@ -1308,7 +1317,9 @@ function ConversationList({
                         )}
                       </span>
                       <span className="dsh-conversation-copy">
-                        <span className="dsh-conversation-title">{meta.title}</span>
+                        <span className="dsh-conversation-title" title={meta.title}>
+                          {meta.title}
+                        </span>
                         <span className="dsh-conversation-meta">
                           {meta.messageCount} 条 · {relative}
                         </span>

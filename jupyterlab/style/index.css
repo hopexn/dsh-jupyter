@@ -201,18 +201,27 @@
 .dsh-context-cell {
   background: var(--dsw-alias-bg-overlay);
   border-radius: 999px;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: 9.5px;
   padding: 1px 7px;
   white-space: nowrap;
 }
 
+/* Editing focus is one of the three places DESIGN.md allows brand blue, and
+   it has to stay readable at 10.5px: the old amber warning tokens read like an
+   alert and sat at ~2.6:1 contrast. Active editing uses a quiet blue tint;
+   "recently edited" is historical, so it stays a neutral outline. */
 .dsh-focus-pill {
   align-items: center;
-  background: var(--dsw-alias-state-warn-tertiary);
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 9%,
+    var(--dsw-alias-bg-layer-1)
+  );
+  border: 0.5px solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
   border-radius: 999px;
-  color: var(--dsw-alias-state-warn-label);
+  color: var(--dsw-alias-label-secondary);
   display: inline-flex;
   font-size: 9.5px;
   gap: 4px;
@@ -223,13 +232,31 @@
   white-space: nowrap;
 }
 
+.dsh-focus-pill > svg {
+  color: var(--dsw-alias-state-business-primary);
+  flex: 0 0 auto;
+}
+
 .dsh-focus-pill.is-focused {
-  border-color: var(--dsw-alias-state-warn-secondary);
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 62%,
+    transparent
+  );
+}
+
+.dsh-focus-pill.is-recent {
+  background: transparent;
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.dsh-focus-pill.is-recent > svg {
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .dsh-focus-live {
   animation: dsh-live-pulse 1.5s ease-in-out infinite;
-  background: var(--dsw-alias-state-warn-primary);
+  background: var(--dsw-alias-state-business-primary);
   border-radius: 50%;
   flex: 0 0 auto;
   height: 5px;
@@ -286,7 +313,7 @@
 }
 
 .dsh-thread-count {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   flex: 0 0 auto;
   font-size: 9px;
   padding-right: 2px;
@@ -422,11 +449,11 @@
   border: 1.5px solid var(--dsw-alias-state-business-primary);
   border-radius: 2px;
   content: '';
-  height: 7px;
+  height: 8px;
   left: 2px;
   position: absolute;
   top: 4px;
-  width: 7px;
+  width: 8px;
 }
 
 .dsh-message-assistant .dsh-message-marker::before {
@@ -436,7 +463,7 @@
 .dsh-message-marker::after {
   background: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 18%,
+    var(--dsw-alias-state-business-primary) 22%,
     transparent
   );
   bottom: -22px;
@@ -560,7 +587,7 @@
 }
 
 .dsh-reasoning-text {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-family: var(--dsw-font-family);
   font-size: 11px;
   line-height: 1.55;
@@ -627,7 +654,7 @@
 }
 
 .dsh-tool-summary {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   flex: 1 1 auto;
   font-size: 10.5px;
   min-width: 0;
@@ -1062,7 +1089,7 @@
 
 .dsh-usage-bar {
   align-items: center;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   display: flex;
   flex-wrap: wrap;
   font-family: var(--ds-font-family-code);
@@ -1083,7 +1110,7 @@
 }
 
 .dsh-usage-item > svg {
-  color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-tertiary);
   flex: 0 0 auto;
 }
 
@@ -1279,7 +1306,7 @@
 }
 
 .dsh-settings-grid dt {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: 9px;
 }
 
@@ -1370,7 +1397,7 @@
 }
 
 .dsh-settings-version {
-  color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-tertiary);
   font-family: var(--ds-font-family-code);
   font-size: 8.5px;
   margin: 12px 0 0;
@@ -1503,7 +1530,7 @@
 }
 
 .dsh-conversation-meta {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: 9.5px;
 }
 
@@ -1830,7 +1857,7 @@
 }
 
 .dsh-attachment-size {
-  font-size: 9.5px;
+  font-size: 10px;
 }
 
 .dsh-attachment-error {
@@ -1900,7 +1927,7 @@
 }
 
 .dsh-settings-version {
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .dsh-conversation-title {
@@ -1917,8 +1944,11 @@
 }
 
 @container (max-width: 330px) {
+  /* Let the seat keep a meaningful model name instead of a 44px fragment
+     ("Mock D..."). The button still shrinks with an ellipsis, and the toolbar
+     spacer absorbs the remaining width, so nothing overflows at 250px. */
   .dsh-model-label {
-    max-width: 44px;
+    max-width: 92px;
   }
 
   .dsh-composer-toolbar {
@@ -1927,10 +1957,6 @@
 
   .dsh-composer-generation {
     padding: 0 4px;
-  }
-
-  .dsh-composer-generation .dsh-model-label {
-    max-width: 56px;
   }
 
   .dsh-composer-generation .dsh-effort-label {
