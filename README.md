@@ -126,6 +126,23 @@ Previews read the current DSH snapshot or local mirror, exclude unsaved drafts a
 - **Notebook tasks** lists open notebooks across local DSH conversations. Running a notebook selects that page and executes saved, nonempty code cells in order until an error occurs. Unsaved drafts are excluded. Stopping a run cancels subsequent cells and interrupts the shared kernel.
 - **Server kernels** lists visible kernels, including those used by other Jupyter clients. Start a standalone kernel or interrupt, restart or shut down a specific kernel. Restart and shutdown clear variables for all attached clients.
 
+### Remote terminals
+
+Click **Terminal** (`>_`) at the bottom left of Notebook to reveal the terminal below the cells.
+If the current page’s server has no terminals, opening the pane creates and connects to one.
+Otherwise, the first terminal opens automatically. Select another tab to switch or click **+** (New).
+Drag the divider to resize the pane. Click the down chevron (Hide) or toggle `>_` to hide it without
+disconnecting. Output continues to arrive while hidden.
+
+Anyone attached to that shell shares its input and output. The server must enable Jupyter terminals
+and allow WebSocket connections. The shell runs in the Jupyter Server environment, which may differ
+from your kernel or project directory.
+
+Switching tabs, closing Notebook or reloading the page leaves the remote shell
+running until it exits or the server reclaims it. Select its tab to reconnect. Earlier output may
+be incomplete. Clicking **×** on a tab immediately ends that remote shell for everyone, without confirmation.
+The plugin keeps terminal input and output out of the agent conversation.
+
 ### Notebook panel
 
 The notebook stays collapsed on startup. Open it with the Notebook button beside the composer.

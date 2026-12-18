@@ -301,7 +301,7 @@ await check('it registers both dictionaries with every key the UI asks for', () 
   const chinese = page.registered.locales[0].dicts.zh
   const keys = ['title', 'cellCount', 'cellSingle', 'open', 'openLabel', 'addCell', 'run', 'runHint', 'remove', 'up', 'down', 'done', 'restart', 'interrupt', 'clearOutputs', 'loading', 'retry', 'noKernel', 'running', 'placeholder', 'notesTitle', 'discardNotes', 'agent', 'agentCell', 'runAll', 'runAllHint', 'stopRunAll', 'stopRunAllHint', 'exportIpynb', 'exportHint', 'importIpynb', 'importHint', 'importBad', 'insertBelow', 'showMore', 'showLess', 'dismiss', 'cellLabel', 'outputLabel', 'toCode', 'toMarkdown', 'editorHint', 'changed', 'changedByAgent', 'keepChange', 'undoChange',
     // Several servers in one session: the picker, the connection list, and the form.
-    'serverPicker', 'serverNotConnected', 'manageServers', 'addServer', 'confirmForget', 'connectionsTitle', 'noServers', 'forgetServer', 'forgetServerHint', 'serverName', 'serverNamePlaceholder', 'serverUrl', 'urlPlaceholder', 'authModeLabel', 'authToken', 'authPassword', 'authCookie', 'authNone', 'tokenPlaceholder', 'passwordPlaceholder', 'connect', 'save', 'cancel', 'close', 'editServer', 'editServerHint', 'editing', 'keepCurrent']
+    'terminal', 'hideTerminal', 'resizeTerminal', 'termFailed', 'serverPicker', 'serverNotConnected', 'manageServers', 'addServer', 'confirmForget', 'connectionsTitle', 'noServers', 'forgetServer', 'forgetServerHint', 'serverName', 'serverNamePlaceholder', 'serverUrl', 'urlPlaceholder', 'authModeLabel', 'authToken', 'authPassword', 'authCookie', 'authNone', 'tokenPlaceholder', 'passwordPlaceholder', 'connect', 'save', 'cancel', 'close', 'editServer', 'editServerHint', 'editing', 'keepCurrent']
   for (const key of keys) {
     assert.equal(typeof english[key], 'string', `missing translation "${key}"`)
     // A control with no Chinese label is an English control on a Chinese page.
@@ -1125,14 +1125,21 @@ await check('toolbar icons have accessible names and the status bar counts cells
   }
 })
 
+function openPicker(tree) {
+  const trigger = findAll(tree, 'button').find(node => node.props.className === 'dshj-picker')
+  assert.equal(trigger.props['aria-expanded'], false)
+  trigger.props.onClick()
+  return flatten(rerender()).find(node => node.props.className === 'dshj-pages')
+}
+
 await check('the picker names every notebook and marks the one on screen', () => {
   const fetchState = installFetch(viewOf([cellOf()], { revision: 94, notebook: 'Untitled', notebooks: ['main', 'Untitled'] }))
   try {
     const tree = primedTree({ notebook: 'Untitled', notebooks: ['main', 'Untitled'] })
-    const picker = findAll(tree, 'select').find((node) => node.props.className === 'dshj-picker')
-    assert.ok(picker !== undefined, 'the toolbar must offer a way between pages')
-    assert.equal(picker.props.value, 'Untitled', 'the open notebook is the selected one')
-    assert.deepEqual(picker.props.children.map((option) => option.props.value), ['main', 'Untitled'])
+    const picker = openPicker(tree)
+    const choices = findAll(picker, 'button')
+    assert.deepEqual(choices.map(option => option.props.title), ['main', 'Untitled'])
+    assert.deepEqual(choices.map(option => option.props['aria-current']), [false, true])
     assert.equal(picker.props['aria-label'], 'notebookPicker')
   } finally {
     fetchState.restore()
@@ -1143,8 +1150,8 @@ await check('choosing another notebook asks the host to switch, once', async () 
   const fetchState = installFetch(viewOf([cellOf()], { revision: 95, notebooks: ['main', 'Untitled'] }))
   try {
     const tree = primedTree({ notebooks: ['main', 'Untitled'] })
-    const picker = findAll(tree, 'select').find((node) => node.props.className === 'dshj-picker')
-    await picker.props.onChange({ target: { value: 'Untitled' } })
+    await findAll(openPicker(tree), 'button')[1].props.onClick()
+    assert.ok(!flatten(rerender()).some(node => node.props.className === 'dshj-pages'))
     const sent = fetchState.calls.map((call) => call.command).filter((command) => command !== null)
     assert.equal(sent.length, 1, 'one switch, not one per render')
     assert.equal(sent[0].action, 'switchNotebook')
@@ -1314,7 +1321,7 @@ await check('the notebook manager targets the displayed page and asks twice befo
   try {
     const open = () => {
       const tree = primedTree(extra)
-      assert.equal(findAll(tree, 'optgroup')[0].props.label, 'closedNotebooks')
+      assert.ok(flatten(openPicker(tree)).some(node => node.props['aria-label'] === 'closedNotebooks'))
       findAll(tree, 'button').find(b => b.props['aria-label'] === 'manageNotebook').props.onClick()
       return rerender()
     }
@@ -1407,6 +1414,20 @@ await check('the server picker lists the connections and marks the page\'s serve
     const picker = findAll(tree, 'select').find((node) => String(node.props.className).includes('dshj-server'))
     assert.ok(picker !== undefined, 'the header must show which server this page runs on')
     assert.equal(picker.props.value, remote.key, 'the open notebook is the selected server')
+    const toggle = tree => findAll(tree, 'button').find(node => node.props['data-tool'] === 'terminal')
+    const pane = tree => flatten(tree).find(node => node.type?.name === 'TerminalPane')
+    const status = flatten(tree).find(node => node.props?.className === 'dshj-status')
+    assert.equal(toggle(status), toggle(tree))
+    assert.equal(pane(tree), undefined)
+    toggle(tree).props.onClick()
+    const opened = rerender()
+    assert.equal(pane(opened).props.server, remote.key)
+    assert.equal(pane(opened).props.visible, true)
+    pane(opened).props.hide()
+    const hidden = rerender()
+    assert.equal(pane(hidden).props.visible, false)
+    toggle(hidden).props.onClick()
+    assert.equal(pane(rerender()).props.visible, true)
     assert.deepEqual(picker.props.children.map((option) => option.props.value), [local.key, remote.key])
     assert.deepEqual(picker.props.children.map((option) => textOf(option)), ['local', 'GPU box'],
       'a named connection shows its name, not the address')

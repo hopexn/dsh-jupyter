@@ -61,6 +61,8 @@ lib/ipynb.js     .ipynb 的读写（纯函数，无 I/O：调用方注入 image 
 lib/activity.js  面板活动 → 模型的上下文：缓冲、note 文案、agent/pre-step 交付
 lib/assets.js    内容寻址图片仓库
 lib/routes.js    四条同源路由 + SSE
+lib/terminal.js  终端会话与同源资源
+lib/terminal-ui.mjs  按需加载的 Notebook 终端子面板（lib/vendor 下附 xterm.js 及许可证）
 lib/client.js    浏览器半边（工厂字符串，无构建、无 JSX）
 ```
 
@@ -73,7 +75,7 @@ websocket/kernel/notebook/ipynb/assets/routes`）改完要**重启 DeepSeek Harn
 下面 13 条只针对根目录的 DSH 插件；`jupyterlab/` 的约束在
 [`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md)，两套不要混用。
 
-1. **不引入依赖，不引入构建步骤。** 客户端只能 `require('react')`，没有 JSX、没有 npm 包、
+1. **不引入依赖，不引入构建步骤。** 唯一例外是终端随包分发的 xterm.js 与 FitAddon，升级保留许可证，见 `docs/terminal.md`。 客户端只能 `require('react')`，没有 JSX、没有 npm 包、
    没有 bundler。高亮、Markdown、HTML 清洗都是手写的，这是有意的。
 2. **访问 Jupyter 只能走 `lib/transport.js` 和 `lib/websocket.js`。** 换成 `fetch` 或内置
    `WebSocket` 会同时丢掉 DNS 缓存和正确的 `Host`：前者让每次请求多 5 秒，后者换来 403。
@@ -136,7 +138,7 @@ jupyter server --no-browser --port=9004 \
   --IdentityProvider.hashed_password='<上一步打印的 hash>' --ServerApp.root_dir=/tmp/jupyter-test
 ```
 
-然后按认证方式跑：
+然后按认证方式跑（终端改动还要在启用终端的临时 POSIX 服务器上用同样的环境变量运行 `node test/terminal.mjs`）：
 
 ```bash
 JUPYTER_TEST_URL=http://127.0.0.1:9003/lab JUPYTER_TEST_TOKEN=dsh-test-token node test/e2e.mjs
