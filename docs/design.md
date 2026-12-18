@@ -22,12 +22,19 @@
 
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
+| 任务归属、只读预览、跳转 | §4.2 §4.6 | `lib/client.js`：`taskOwner` `useTaskStore` `TaskPreview` `previewMarkdown` `revealTask`；`lib/tasks.js`：`JupyterTasks.preview`；`lib/notebook.js`：`taskPreview` `openTask`；`lib/projects.js`：`RemoteProjects.changed` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
+| 启动不弹窗、左栏任务管理 | §4.2 §4.6 | `lib/client.js`：`OpenButton` `guardStartup` `TaskManager` `PANEL_ID`；`lib/routes.js`：`TASK_ROUTE`；`lib/tasks.js`：`JupyterTasks`；`lib/notebook.js`：`taskPages` `runTask`；`lib/runtime.js`：`taskBindings` `controlKernel` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
+| 远程项目目录和笔记本同步 | §3.3 §4.1 | `lib/projects.js`: `RemoteProjects` `projectPath` `prepare` `enter` `save` `open`；`lib/notebook.js`: `remoteState` `setProject` `saveRemote` `openRemote` `#scheduleSave`；`lib/runtime.js`: `projects`；`lib/client.js`: `projectForm` | `test/e2e.mjs` `test/notebook.mjs` `test/client.mjs` |
 | 工具的参数、返回值、提示语 | §2.1 | `lib/index.js`: `connectTool` `statusTool` `executeTool` `notebookTool` `kernelTool` `panelServer` `PROMPT_TEXT` | `test/register.mjs` |
 | 模型读/改面板里的单元格 | §2.1 §4.1 | `lib/index.js`: `notebookTool`；`lib/notebook.js`: `snapshot` `runCellNow` | `test/register.mjs` `test/notebook.mjs` |
 | agent 执行如何出现在面板里 | §2.4 | `lib/notebook.js`: `beginAgentRun` `#settle` | `test/notebook.mjs` |
 | 模型改写单元格后的 diff | §3.2 §4.6 | `lib/notebook.js`: `previousSource` `revertCell`；`lib/client.js`: `diffRows` | `test/notebook.mjs` `test/client.mjs` |
 | 连接地址、token/密码、URL 归一化 | §5.2 | `lib/server.js`: `normalizeJupyterUrl` `JupyterServerClient` | `test/e2e.mjs` |
 | 多台服务器并存、面板里加/移除/绑定连接 | §3.1 §4.1 §4.6 §5.2 | `lib/connections.js`: `ServerRegistry` `ServerLink` `serverKey`；`lib/runtime.js`: `addServer` `removeServer` `servers` `setDefaultServer`；`lib/notebook.js`: `connectServer` `forgetServer` `bindServer` `activeServer`；`lib/client.js`: 服务器选择器与连接表单 | `test/e2e.mjs` `test/notebook.mjs` `test/client.mjs` |
+| 并发启动和重连 | §3.1 | `lib/runtime.js`: `#opening` `#openKernel` `ensureKernel` | `test/e2e.mjs` |
+| 验证后再保存连接 | §5.2 | `lib/connections.js`: `ServerRegistry.preview`；`lib/runtime.js`: `connectServer` `#probeLink` | `test/e2e.mjs` `test/register.mjs` |
+| 多页镜像合并写 | §3.2 | `lib/notebook.js`: `isHeavy` `#persist` | `test/notebook.mjs` |
+| 重命名、关闭、重开、删除 | §4.1 | `lib/notebook.js`: `renameNotebook` `closeNotebook` `switchNotebook` `deleteNotebook` `openNames`；`lib/client.js`: `manager`；`lib/activity.js`: `noteFor` | `test/notebook.mjs` `test/client.mjs` `test/activity.mjs` |
 | 内核绑定、重连、绑定落盘 | §3.1 | `lib/runtime.js`: `JupyterRuntime` `ensureKernel` `sessionKernel` `#readState` `#writeState`；键格式 `<服务器>::<会话>` | `test/e2e.mjs` |
 | 执行协议（execute_request / iopub / 中断） | §2.2 | `lib/kernel.js`: `KernelConnection.execute` `#runOne` | `test/e2e.mjs` |
 | 出站 HTTP / DNS / WebSocket | §5.1 | `lib/transport.js` `lib/dns-cache.js` `lib/websocket.js` | `test/transport.mjs` |
@@ -36,13 +43,15 @@
 | 全部运行 / 停止 | §2.2 | `lib/notebook.js`: `runAll` `stopRunAll` `isRunningAll` | `test/notebook.mjs` |
 | 未保存的草稿、折叠长输出 | §4.6 | `lib/client.js`: `readDrafts` `writeDrafts` `Collapsible` | `test/client.mjs` |
 | 一个会话里的多本笔记本 | §3.2 §4.1 | `lib/notebook.js`: `#desk` `newNotebook` `switchNotebook`；`lib/client.js`: `dshj-picker` `draftsFor` | `test/notebook.mjs` `test/client.mjs` `test/activity.mjs` |
+| 手动执行、同步模式、预览与移除 | §2.3 §4.1 | `lib/activity.js`: `NotebookActivity.message` `remove` `MAX_OUTLINE` `MAX_ERROR`；`lib/notebook.js`: `syncState` `contextPage` `setSyncMode` `discardNote` `sourceHash`；`lib/routes.js`: `preview` `fresh` `Notebooks.freshKernel`；`lib/client.js`: `noteLabel` `syncMode` | `test/activity.mjs` `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
+| 草稿批量提交、未执行标记 | §2.2 §4.6 | `lib/client.js`: `onRunAll`；`lib/notebook.js`: `runAll` `unexecuted` `executedHash` | `test/notebook.mjs` `test/client.mjs` |
 | 面板改动如何告知模型 | §2.3 | `lib/activity.js`: `NotebookActivity` `messageForNotes` `registerContextInjection` | `test/activity.mjs` |
 | 面板新增路由 / 改协议 | §4.2 | `lib/routes.js`: `registerNotebookRoutes` | `test/notebook.mjs` |
 | MIME 优先级、输出预算 | §4.3 | `lib/notebook.js`: `OutputRenderer.#bundle` `renderableOutputs` | `test/notebook.mjs` |
 | 代码高亮、Markdown 解析 | §4.4 | `lib/client.js`: `tokenize` `LANGUAGES` `languageFor` `Markdown` | `test/client.mjs` |
 | 编辑器键盘、焦点与无障碍 | §4.4 §4.6 | `lib/client.js`: `Cell.onKeyDown` `edit` `pendingCaret` | `test/client.mjs` |
 | 图片落盘与缓存 | §4.5 | `lib/assets.js`: `AssetStore` `assetUrl` | `test/notebook.mjs` |
-| 面板 UI、交互、主题 | §4.6 | `lib/client.js`: `Notebook` `Cell` `Output` `CSS` | `test/client.mjs` |
+| 面板 UI、交互、主题 | §4.6 | `lib/client.js`: `Notebook` `Cell` `Output` `CSS` `ICONS` `icon` `actionButton` `ensureStyles` `installedStyle` | `test/client.mjs` |
 | 样式/文案（中英） | §4.6 | `lib/client.js`: `en` `zh`；`locale/*.json` | `test/client.mjs` |
 | 性能与载荷 | §7 | `docs/performance-review.md`，`scripts/bench-*.mjs` | 见 §9 |
 
@@ -153,7 +162,7 @@ client onRun ─ POST {action:'runCell', id, source}
 用户编辑 / 运行 / 删除 / 清空
   └─ Notebooks 发结构化 activity 事件（只描述发生了什么，不写文案）
        └─ NotebookActivity 缓冲成 note（按 key 收敛，run-start 被 run-end 替换）
-            └─ agent/pre-step：drain → 一条 user 消息（source: plugin / form: notice）
+            └─ agent/pre-step：drain → 一条 user 消息（source: jupyterlab / form: notice）
                  └─ 会话日志 → 下一次模型请求 + transcript 里一行折叠的上下文
 ```
 
@@ -171,11 +180,10 @@ client onRun ─ POST {action:'runCell', id, source}
   `switchNotebook` / `newNotebook` 的 note 只在目标页的服务器与原来那页不同时补一句，`bindServer`
   的 note 则始终说明这一点。`#servers`（每个会话最后一次指向的服务器）在 note 缓冲之外维护，
   因为一次 drain 不能抹掉「上一页在哪台机器上」这个比较基准；宿主给的 `previousServer` 优先于它。
-- **预算。** 每会话最多 8 条 / 6000 字符；单条源码 900 字符、输出 800 字符；超了丢最旧的，
-  单条超长在消息里截断。
-- **第一批发地图。** 会话第一次交付 note 时，`Notebooks.outline` 生成一行一格的大纲（格号、
-  kind、origin、`Out[n]`、首行），否则"cell 3"对从没看过笔记本的模型是悬空的。之后不再重复；
-  `reset` 让 revision 归零，下一次重新发。`list()` 只读不消费，供面板预览。
+- **交付与预览。** `NotebookActivity.message` 共用一条生成路径，仅 pre-step 消费。`GET ?preview=1` 返回正文，普通视图仅带摘要及 uid。`settled` 事件触发 `since` + `fresh=1` 刷新内核与待发摘要，数量相同也比较内容。后台页的完成事件不能推进当前页 revision。
+- **执行依据。** 以启动时的页、服务器、格号和源码为准，完成后取 `#settle` 归一化的 `cell.outputs`。替换记录时移到末尾，运行开始消除之前的编辑，运行期间的修改单独保留。移除正在运行的记录会标记 ticket，切模式递增 syncEpoch，旧结果不能回填。
+- **预算。** 最多 8 条，正文上限 6000 字符，源码与差异 900、普通输出末尾 800、异常末尾 1800。保留最新事件，优先淘汰较早的非执行记录和成功记录。首次交付、换页或版本回退时仅用剩余预算附上格子状态（最多 800 字符），不摘录其他源码。
+- **模式。** 会话镜像存 `syncMode`，默认 smart。compact 仅保留执行和内核状态及错误，off 不记录；切换清空内存队列。`sourceHash` 比较已执行版本与编辑版本，`unexecuted` 同时进入面板与工具快照。
 - **不写会话日志。** 这里不直接 `session.append`：交付时机和"这一轮到底发不发"由 `agent` 决定，
   绕过它会让一条 note 凭空开出一轮对话。
 
@@ -213,6 +221,7 @@ jupyter_execute
 | 来源顺序 | persisted → `config.servers`（数组，按顺序）→ 单台 `config.url`（并成为默认）。同一个键后到的覆盖先到的凭据 |
 | 默认连接 | 第一台添加的成为默认；`jupyter_connect` 把新连接设成默认；没有默认时 `resolve(undefined)` 报 `JUPYTER_NOT_CONFIGURED` 并列出已连接的服务器 |
 | 绑定存哪 | `$DSH_HOME/jupyterlab/kernels.json`，键是 `<服务器>::<会话 id>`。旧版（单服务器）的原始地址键仍然读得到：读时按后缀 `<会话>` 扫描、前缀归一化后比对，写时统一成规范键并删掉旧拼写 |
+| 并发首次执行 | `#opening` 按绑定键共享 `#openKernel` 的 Promise，完成或失败后清理。显式启动等待在途启动完成再替换。连接建好后仍由内核队列执行 |
 | 重启后 | 读绑定 → `GET /api/kernels/<id>` 验证 → 活着就 attach，死了才新建。**按服务器各自验证**，互不影响 |
 | 移除连接 | `removeServer()` 关掉这台服务器在**所有会话**上的信道，并删掉它所有的 `kernels.json` 条目；服务器上的内核照旧活着，之后可以重新加回来 attach |
 | 状态查询 | 面板的状态行用 `maxAgeMs: 2000` 的 memo（按 `<服务器>::<会话>` 键）；工具调用不 memo（默认 0），内核动作时失效 |
@@ -242,12 +251,12 @@ jupyter_execute
 出现（升级前的页面），读成「跟随默认」，与单服务器时代的行为一致。绑定与文档一起写进镜像，
 所以重启不会把笔记本悄悄挪到另一台机器上。
 
-- **上限 12 本**（`MAX_NOTEBOOKS`）。每一本都是镜像文件里的一个文档，无上限地开会把这个文件
-  撑成没人找得回来的垃圾场。到顶时命令直接报错，不静默丢一页。
-- **名字由宿主起**，`uniqueName()` 只负责不重名（`Untitled`、`Untitled 2`……）：面板从不让
-  用户输入名字，反问一个没有信息量的名字只是多一步操作。
+- **同时打开上限 12 本**（`MAX_NOTEBOOKS`）。`openNames` 排除已关闭页。关闭页保留在同一镜像，
+  仍占用磁盘，重开时检查名额。关闭或删除最后一页会新建空白页，继承原绑定。
+- **名字可改，身份不变**。`uniqueName` 避开所有名称，包括已关闭的页。视图的 `notebookId` 是
+  稳定的草稿键，新页用 UUID，旧镜像沿用原名。`notebooks` 列出打开页，`closedNotebooks` 列出可重开页。
 - **换页会停掉全量运行。** 序列属于它开始的那一页，看不见的停止按钮等于没有停止按钮。
-- **镜像是一个文件装全部**：`{active, notebooks: {名字: {cells, path, revision}}, updatedAt}`。
+- **镜像是一个文件装全部**：`{active, notebooks: {名字: {id, closed, cells, path, revision, server}}, updatedAt}`。
   `active` 必须和文档一起原子写，否则崩在两次写之间会打开错的那一页。
 - **旧镜像（`{cells, path, revision}`）读成 `main`**：升级不该丢掉用户唯一的那一页。
 
@@ -273,7 +282,8 @@ jupyter_execute
 `runningAll` 是同一类字段：全量运行在两格之间不改 revision，`?since=` 命中时也要带上它，
 否则停止按钮会一直亮着。
 
-**落盘。** `isHeavy()` 只看长度不序列化；轻的立即写，重的延迟 60 ms 合并写；跑之前和
+**落盘。** `isHeavy(desk)` 累计所有页（含关闭页）的源码、旧源码和输出长度。超过 256 Ki 的
+估算阈值时延迟 60 ms 合并写，已有定时器时不再扫描。重命名、关闭、删除、执行前和
 `dispose()` 强制落盘。写文件是 `tmp + rename`，紧凑 JSON（缩进对大 payload 是纯浪费）。每一页的
 `server` 与 `active` 一起原子写：崩在两次写之间不能打开错的那一页，也不能把页面绑到错的主机。
 
@@ -285,7 +295,7 @@ jupyter_execute
 | `cell` | `revision` + 完整 cell | 开始/结束的权威状态；不合并，立即下发 |
 | `replace` | `revision` + 完整 cells 列表 | 导入 `.ipynb`：整本换掉，一帧而不是一格一帧 |
 | `runall` | `running` + `revision` | 全量运行开始/结束；不改格子，也不改 revision |
-| `notebook` | `notebook`（新页名字）+ `server`（该页解析后的服务器键） | 换页/新开/绑定/连接或移除连接：都是「客户端必须重读整份视图」的变化，补丁表达不了（可能是另一份文档，也可能换了一台主机） |
+| `notebook` | `notebook`（新页名字）+ `server`（该页解析后的服务器键） | 重命名、关闭、删除（附 `deletedId` 清草稿）、换页/新开/绑定/连接或移除连接：都是「客户端必须重读整份视图」的变化，补丁表达不了（可能是另一份文档，也可能换了一台主机） |
 | `append` | `cellId` + 一条 output | 新增输出（text/html/markdown/image/error） |
 | `text` | `cellId` + `index` + `text` | 向第 index 条输出追加文本 |
 | `clear` | `cellId` | 内核 `clear_output` |
@@ -294,6 +304,13 @@ jupyter_execute
 状态行和停止按钮会滞后于输出。
 
 ---
+
+### 3.3 远程项目与保存
+
+- `apply` 把 `RemoteProjects` 接给运行时和面板。`projectSelection` 只读镜像；`desk.projects[server]` 优先于连接的 `workingDirectory`，缺省为 `DSH/projects/session-<会话 SHA-256 前 16 位>`。路径相对于 Jupyter Contents 根，逐段编码，拒绝绝对路径与穿越。
+- `prepare` 用现有客户端的 Contents GET / PUT 创建目录，`#startKernel` 传 `path`。执行前按通道和目录复用 `enter`，Python 通过 `KernelConnection.execute` 在原队列里验证随机标记文件、写权限和工作目录，`storeHistory: false`。标记在 finally 中清理。非 Python 依赖服务器启动路径。项目路径随工具结果、快照与面板通知进入上下文。
+- `#scheduleSave` 在编辑或执行结束后延迟 900 ms，跳过运行中的页。`#saveRemote` 在捕获的文档上序列化，`RemoteProjects.save` 对同一路径串行。服务器、项目、文件名、上次 PUT 返回的 `last_modified` 和状态随页落盘。重载会恢复 pending/saving。短轮询传 `remote`，不读远端文件。
+- 首次保存拒绝已存在的文件，后续保存先比较版本，远端删除也视为冲突。GET 与 PUT 之间没有原子比较交换，其他进程仍可能抢写。打开远程文件先解析再新建页，不绑定原文件，避免有损往返。重命名、删除仅改面板，已保存文件保持原路径。
 
 ## 4. 面板契约
 
@@ -310,14 +327,22 @@ jupyter_execute
 | `clearOutput` | 清一个格子的输出 | |
 | `clearAllOutputs` | 清全部 | |
 | `newNotebook` | 新开一页并切过去 | 名字由 `uniqueName()` 起；到 `MAX_NOTEBOOKS` 报错；会停全量运行；可选 `server`（缺省继承当前页的绑定） |
-| `switchNotebook` | 切到 `notebook` 指定的那一页 | 名字不存在就报错，不新建；会停全量运行 |
-| `connectServer` | 加一个连接并 probe 它 | `{url, name?, token?, password?, username?, cookie?, kernelName?}`；失败时宿主把刚加的那条删掉再抛错，选择器里不留死条目；成功后发 `notebook` 事件 |
+| `renameNotebook` | 修改当前页名称 | 管理命令都校验 `notebook` 与 `notebookId`。新 `name` 最多 40 字符，不能为空或重名 |
+| `closeNotebook` | 关闭当前页 | 停止全部运行的后续格，优先选右侧页，再选左侧页 |
+| `deleteNotebook` | 永久移除面板副本 | 要求 `confirm: true`，运行中的页不能删，不操作内核和远端文件 |
+| `switchNotebook` | 切到或重开 `notebook` 指定的那一页 | 名字不存在就报错，不新建；会停全量运行 |
+| `connectServer` | 加一个连接并 probe 它 | `{url, name?, token?, password?, username?, cookie?, kernelName?}`；验证通过后才更新连接；成功后发 `notebook` 事件 |
 | `forgetServer` | 移除一个连接 | `{server}`；关掉本进程到它的信道、删它的内核绑定；绑定它的页**保留键**、显示未连接，绝不回退到别的服务器 |
 | `bindServer` | 把当前页绑到另一台已连接的服务器 | `{server}`；未知服务器报错；会停全量运行；发 `notebook` 事件 |
 | `runCell` | 保存草稿并执行（markdown 直接渲染） | 立即返回，输出走 SSE |
-| `runAll` | 顺序执行所有非空 code 格 | 立即返回；`stopOnError` 可选；停止靠 `interrupt` 或 `stopRunAll` |
+| `runAll` | 校验 notebookId 和 drafts 中每格的 base，保存当前页草稿后顺序执行非空 code 格 | 立即返回；`stopOnError` 可选；停止靠 `interrupt` 或 `stopRunAll` |
 | `importNotebook` | 用 `.ipynb` 的 JSON 替换（`mode:'append'` 则追加） | 整本一个 `replace` 事件；无法保留的内容放进 `message` |
 | `startKernel` / `interrupt` / `restartKernel` | 内核生命周期 | 结果塞进 `message`；`interrupt` 同时停掉全量运行的后续格 |
+| `setProject` | 选择或创建项目目录 | 需要当前 notebookId、server、root 和新 path，下一次执行应用 |
+| `openRemote` | 将远端 path 打开为副本 | 保留旧页和远端原件 |
+| `saveRemote` | 立即保存已提交内容 | 冲突时只允许 copy 另存 |
+| `setSyncMode` | 切换 smart / compact / off | 切换时清队列并写会话镜像 |
+| `discardNote` | 移除一条 | 校验 uid，避免移除已更新的记录 |
 | `discardNotes` | 丢弃待交给模型的 note | 不改 revision，只清缓冲 |
 | `setPath` | 设置笔记本路径 | 尚未用于读写 `.ipynb` |
 | `reset` | 丢弃内存与镜像 | 测试与"新建"用 |
@@ -326,6 +351,9 @@ jupyter_execute
 
 | 方法 | 路径 | 参数 | 响应 |
 | --- | --- | --- | --- |
+| `GET` | `/api/jupyterlab/tasks` | 可选 `server` | 连接、内核、会话路径和笔记本摘要 |
+| `GET` | `/api/jupyterlab/tasks` | `preview=1`、`server`、`session`、`notebookId`，可选 `offset`、`check=1` | 只读分页预览、保存状态和可选的远程版本检查 |
+| `POST` | `/api/jupyterlab/tasks` | 显式 `server` 与操作目标 | `{ok: true}` 或 400 + `{error}` |
 | `GET` | `/api/jupyterlab/notebook` | `sessionId`、可选 `since` | 完整视图，或 `unchanged: true` |
 | `POST` | `/api/jupyterlab/notebook` | JSON：`sessionId` + `action` + 参数 | 新视图；失败时为 `{error}` |
 | `GET` | `/api/jupyterlab/notebook/stream` | `sessionId` | `text/event-stream` |
@@ -334,7 +362,7 @@ jupyter_execute
 
 约定：
 
-- **命令失败返回 200 + `{error}`**，只有"请求体不是 JSON"是 400。理由是面板要把错误显示在
+- **笔记本命令失败返回 200 + `{error}`**，只有"请求体不是 JSON"是 400。理由是面板要把错误显示在
   原位，而 4xx/5xx 会被 `callHost` 当成传输故障处理。
 - **命令不带 `request.signal`。** 带着它，用户刷新页面就等于取消命令；`runCell` 更糟——中断会
   一路传到 `POST /interrupt`，把正在跑的单元格杀掉。`runCell` 不再等待执行之后，这条尤其重要。
@@ -411,16 +439,26 @@ dataUrl}`），客户端两种都认。
 
 ### 4.6 客户端
 
+`sidebar.panellist` 的入口和 `main` 的根视图共用 `PANEL_ID`。`TaskManager` 每 5 秒更新当前服务器，按请求序号忽略过期响应。`guardStartup` 只检查首次挂载的会话，等宿主采纳布局后再判断活动标签；仅收起恢复为展开的 Jupyter 页。通过 `OpenButton` 或 `revealTask` 主动打开时，`explicitlyOpened` 使首次布局检查失效。
+
+任务归属在客户端订阅 `sessions.list` 和 `workspaces.list`，按 `sessionIds` 关联，不读对话正文。`TaskPreview` 按服务器、会话、文档 ID 隔离请求，只在运行时每 1.3 秒刷新。预览直接读内存或镜像，避免激活工作台、切页、获取内核或注入活动。每次 20 格，单格源码最多 8192 个 UTF-16 码元，输出最多 32 项、文本共 16384 个码元。图片只接收同源资产，HTML 预览限表格与文本标签，Markdown 图片转换为链接。手动刷新通过 Contents 元数据对比保存版本。显式 `open` 操作才允许切页，已有全部运行时禁止切走。跳转依赖 `uiWorkspace.openSession`，确认右栏挂载了目标会话再打开页签。
+
+`JupyterTasks.list` 合并当前服务器的内核、Jupyter 会话路径、`taskBindings` 和 `taskPages`，不创建会话，不返回源码。未加载的本地镜像按修改时间和大小缓存摘要。`runTask` 在切页前后核对服务器、文档 ID 和修订号，再进入原有 `runAll` 队列。`controlKernel` 限定已选服务器上的具体内核 ID，中断前停止后续格，重启保留持久绑定，关闭清除相关绑定。独立内核不占用 DSH 会话绑定。
+
+工具栏分成文档与服务器、执行与文件两行，窄面板按容器宽度调整。底部显示内核状态、待交付
+活动和单元格数。`ICONS` 保存 SVG 路径，`icon` 只负责绘制，`actionButton` 给纯图标按钮提供
+名称和提示。`ensureStyles` 在工厂重载时复用并更新已有样式节点，`installedStyle` 避免每次渲染重写 CSS。
+
 组件树：`Notebook`（拉视图、开流、轮询、发命令）→ `Cell`（memo，读/编辑两态）→ `Output` →
 `HtmlOutput` / `Markdown`。`OpenButton` 是 composer 工具行里的入口，`NotebookTitle` 是侧栏标题。
 
-`pendingNotes` 是唯一一个不随 `revision` 变的视图字段：头部徽标读它，轮询的 `unchanged` 答案
+`pendingNotes` 可以独立于 `revision` 改变，底部徽标读它，轮询的 `unchanged` 答案
 也带它（见 §3.2）。徽标只在大于 0 时出现，否则工具栏会一直多一个空壳；它是个按钮，点开列出
 `notes` 的 summary 并可以丢弃——用户有权知道模型到底会看到什么。
 
 `adopt(next)` 会拒绝比 `panelRevisions` 更旧的完整视图：GET 和 SSE 走两条连接，慢 GET 可能
 在更新的流事件之后到达，否则会把面板倒回去。**换页是这条规则的唯一例外**：另一页的 revision
-可以比当前页小，`adopt` 认出 `next.notebook` 变了就丢掉记录、整份替换——比大小只在同一份文档
+可以比当前页小，`adopt` 认出 `next.notebookId`（旧版用名称）变了就丢掉记录、整份替换——比大小只在同一份文档
 里有意义。`origin: 'agent'` 的格子只在头部多一个 `Agent` 徽标，其余行为与用户格子完全一致。
 
 **换页不是打补丁。** 拿到 `notebook` 事件时客户端重读整份视图（一条 GET），而不是把事件里的
@@ -439,17 +477,17 @@ dataUrl}`），客户端两种都认。
 草稿与折叠是两块纯客户端状态，宿主完全不知道它们存在：
 
 - **草稿存在 `sessionStorage`（`dshj:draft:<session>`）**，存的是 `{notebook, editing, drafts}`，
-  其中 `drafts` 按页分层（`{<notebook>: {<cellId>: 文本}}`）。草稿刻意
+  其中 `drafts` 按页分层（`{<notebookId>: {<cellId>: 文本}}`）。草稿刻意
   不是命令——宿主从没见过用户打的字——所以只有浏览器自己能把它救回来，一次 F5 曾经能吞掉
   写了一半的段落。用 `sessionStorage` 而不是 `localStorage`：草稿属于这个标签页，随标签页消失；
   写回只在**视图到达之后**发生，否则首帧会用空状态把刚读出来的草稿抹掉。草稿在两种情况下失效：
   格子被删了，或宿主里的源码已经等于它（那说明别人保存了）。**只清理当前这一页**：另一页的格子
   不在这里，拿它对账等于把人家写了一半的段落删掉。旧的平铺记录（`{editing, drafts: {id: 文本}}`）
   读成 `main` 的草稿——升级不该丢掉唯一那段没保存的文字。
-- **换页在工具栏上，只有一个控件。** `dshj-picker` 列出 `view.notebooks`，选中的是 `view.notebook`；
+- **换页在工具栏上，只有一个控件。** `dshj-picker` 列出 `view.notebooks`，选中的是 `view.notebook`，已关闭的页放在单独的选项组。
   `+ 新建` 发 `newNotebook` 并让宿主起名字。笔记本的名字只在这里出现，别处再显示一遍就是重复。
 - **服务器有两个控件：选择器与连接面板。** 选择器（`dshj-server`）的值是 `view.server`，选项是
-  `view.servers` 的 label，改它就是 `bindServer`；没有连接时禁用并显示「未连接」。`连接…`
+  `view.servers` 的 label，改它就是 `bindServer`；没有连接时禁用并显示「未连接」。右侧滑杆图标
   展开头部下面的连接面板：已连接列表（label + 认证方式 + `移除`）和添加表单（地址、认证方式、
   名称、凭据、可选的**代理 Cookie** 多行框，用于 SSO/访问代理）。认证方式有三项：
   `password`（默认，大多数部署的常见情况）/ `token` / `cookie`（仅代理 Cookie，不发 token/密码）。
@@ -581,8 +619,9 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 复用另一条的凭据（`ServerLink.update` 只在**同一链接的地址变了**时才丢掉不匹配的旧凭据）。
 `cookie` 是**会话**凭据，但和其他凭据一样持久化：重启后直接复用，直到网关会话过期（下一次请求
 会以 302/401 报错，面板里 `编辑` 换一个新的）。
-`jupyter_connect` 的 `configure()` 是单服务器时代的兼容入口：有 `url` 就加/更新那条连接并设为
-默认，没有就更新默认连接；`forgetKernels` 只释放**这台**服务器的会话内核。
+面板和 `jupyter_connect` 共用 `JupyterRuntime.connectServer`。`ServerRegistry.preview` 构造候选连接，
+`#probeLink` 验证后再提交。验证期间原连接被移除或改动会拒绝提交。工具成功后才设置默认服务器，
+`forgetKernels` 只释放这台服务器的绑定。`configure()` 保留为运行时兼容入口。
 
 凭据落盘只有两处，都是明文：profile YAML，和 `$DSH_HOME/jupyterlab/servers.json`（`0600`）。
 后者只写运行时添加的连接——配置里点名的服务器每次启动重新生效，不进这个文件。
@@ -611,7 +650,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 | 镜像写不进去 | 静默忽略；编辑不能因为只读 home 而失败 |
 | 工具/面板点名了未知服务器 | `JUPYTER_NOT_CONFIGURED`，消息里列出已连接的服务器；绝不静默回退默认连接 |
 | 页面绑定的服务器被移除 | 页面照常渲染（`serverConnected: false`，内核行显示未连接），下一次运行报上面那条错 |
-| 新连接 probe 失败 | `connectServer` 把刚加的条目删掉再抛错，选择器里不留死连接 |
+| 新增或编辑连接验证失败 | 不改注册表、默认连接、磁盘记录和内核绑定 |
 | 移除连接时还有内核信道 | `removeServer()` 关掉该服务器在所有会话上的信道并删掉 `kernels.json` 里它的条目；服务器上的内核继续运行，可重新加回 attach |
 
 ---
@@ -644,7 +683,8 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 | `lib/ipynb.js` | `nbformat` 4 的读写（纯函数，无 I/O） | `notebookToIpynb` `ipynbToCells` |
 | `lib/activity.js` | 面板活动的缓冲与交付：note 文案、批量消息、`agent/pre-step` 钩子 | `NotebookActivity` `messageForNotes` `registerContextInjection` |
 | `lib/assets.js` | 内容寻址图片仓库 | `AssetStore` `assetUrl` |
-| `lib/routes.js` | 四条同源路由 + SSE | `registerNotebookRoutes` `*_ROUTE` |
+| `lib/tasks.js` | 全局任务列表与控制 | `JupyterTasks` |
+| `lib/routes.js` | 五条同源路由（含 SSE） | `registerNotebookRoutes` `*_ROUTE` |
 | `lib/client.js` | 浏览器半边：侧栏页签与笔记本 UI | `TYPE_ID` `KIND`（其余在工厂内） |
 
 ---
@@ -661,7 +701,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 | `test/e2e.mjs` | 认证、执行、持久化、超时、内核生命周期；多连接（两条键、各自内核、绑定/移除、`servers.json` 与 `kernels.json` 语义、配置连接不落盘） | **是** |
 | `test/register.mjs` | 真 cordis 上下文 + 真 tools 注册表；`Config.servers`、`server` 参数、在两条连接上执行 | 部分（挂载即可） |
 
-跑法见 `README.md` 的 "Verifying a change"。改宿主半边的协议行为，`e2e` 必须跑；
+跑法见 `AGENTS.md` 的「验证」。改宿主半边的协议行为，`e2e` 必须跑；
 只改渲染，`client` + `notebook` 就够。**不要**用 `disable_check_xsrf` 起测试服务器——它会
 把真实的 XSRF 缺陷藏起来。
 
@@ -680,7 +720,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
   单独取消（停止是"跑完这格",中断是"杀掉这格"两个动作）。
 - 草稿存在标签页里（`sessionStorage`）：换标签页、换设备都看不到，这是有意的——它是打字中的
   东西，不是文档。草稿按笔记本分开存，所以换页不丢草稿。
-- **多本笔记本只做到"开着"**：不能重命名、不能关闭、不能删页。每一页绑定一台服务器，绑定在
+- **笔记本管理只作用于面板副本**。每一页绑定一台服务器，绑定在
   同一台服务器上的页共用那台的内核（变量与导入跨页带过去），绑定到另一台服务器的页是另一个
   内核——"每页各绑服务器"是有的，"同一页跨服务器共享变量"是不存在的。导出只导当前这一页；
   非 `main` 的页用名字当下载文件名。
@@ -700,9 +740,8 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
   服务器也各有一个。跨会话共享内核属于能力扩展，不在当前范围。
 - **远端服务器必须从 Harness 所在机器可直接访问**：没有 SSH 隧道/端口转发，只监听对方
   `127.0.0.1` 的 Jupyter 连不上。`.local`/`.internal` 名字、可路由 IP、带路径前缀的反向代理都行。
-- **凭据是明文文件，且没有凭据编辑 UI**：`servers.json` 权限 `0600`（与 profile YAML 同级），
-  没有钥匙串集成；面板能加、能移除，但不能预填修改某条连接的 token/密码（用同一地址再提交一次
-  会在宿主侧更新它），也不能改它的 `kernelName`。来自配置的连接在面板里移除只到下次重启——
+- **凭据是明文文件**：`servers.json` 权限 `0600`（与 profile YAML 同级），
+  没有钥匙串集成；面板可编辑名称与凭据，留空沿用原值，不能改连接的 `kernelName`。来自配置的连接在面板里移除只到下次重启——
   配置会把它加回来。代理 Cookie 随连接持久化；网关会话过期后由服务端的报错提醒重填。
 - **代理 Cookie 能不能用取决于网关**：插件只负责把它带到每个 REST 请求和内核握手上；如果网关
   把会话绑在浏览器指纹/设备上，重放仍会 302，那就必须走可直连地址或平台的服务 token。

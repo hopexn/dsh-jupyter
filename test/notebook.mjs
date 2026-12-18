@@ -13,8 +13,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import { JupyterTasks } from '../lib/tasks.js'
+import { NotebookActivity } from '../lib/activity.js'
 import { Notebooks, OutputRenderer, renderableOutputs } from '../lib/notebook.js'
-import { ASSET_ROUTE, DOWNLOAD_ROUTE, NOTEBOOK_ROUTE, STREAM_ROUTE, registerNotebookRoutes } from '../lib/routes.js'
+import { TASK_ROUTE, ASSET_ROUTE, DOWNLOAD_ROUTE, NOTEBOOK_ROUTE, STREAM_ROUTE, registerNotebookRoutes } from '../lib/routes.js'
 import { AssetStore } from '../lib/assets.js'
 
 let passed = 0
@@ -864,6 +866,51 @@ function desk(session) {
   return { model, session }
 }
 
+await check('Run all validates every draft before saving and running the active page', async () => {
+  const seen = []
+  const model = new Notebooks({ directory, execute: async (_, code) => {
+    seen.push(code)
+    return { status: 'ok', outputs: [] }
+  } })
+  const session = 'batch'
+  const { cells: [cell], notebookId } = await model.view(session)
+  const draft = { id: cell.id, base: cell.source, source: '42' }
+  const cmd = { action: 'runAll', notebookId, drafts: [draft] }
+  await assert.rejects(model.command(session, { ...cmd, drafts: [draft, { ...draft, id: 'gone' }] }))
+  assert.equal((await model.view(session)).cells[0].source, cell.source)
+  await model.command(session, cmd)
+  await model.idle(session)
+  assert.deepEqual(seen, ['42'])
+  await model.command(session, { action: 'updateCell', id: cell.id, source: '43' })
+  assert.equal(model.snapshot(session).cells[0].unexecuted, true)
+  await assert.rejects(model.command(session, cmd))
+  await model.command(session, { action: 'updateCell', id: cell.id, source: '42' })
+  assert.equal((await model.view(session)).cells[0].unexecuted, false)
+})
+
+await check('the running page stays identifiable after switching and sync mode survives reload', async () => {
+  let resolve
+  const activity = new NotebookActivity()
+  const model = new Notebooks({ directory, activity, execute: () => new Promise(done => { resolve = done }) })
+  const session = 'sync-pages'
+  const { cells: [cell] } = await model.view(session)
+  await model.command(session, { action: 'runCell', id: cell.id, source: 'x = 1' })
+  await model.command(session, { action: 'updateCell', id: cell.id, source: 'x = 2' })
+  await model.command(session, { action: 'newNotebook', notebook: 'other' })
+  resolve({ status: 'ok', executionCount: 1, outputs: [] })
+  await model.idle(session)
+  const { preview, notes } = model.syncState(session, true)
+  assert.equal(notes.at(-1).page, 'main')
+  assert.match(preview, /Active notebook: "other"/)
+  assert.match(preview, /x = 1/)
+  assert.match(preview, /x = 2/)
+  await model.command(session, { action: 'discardNote', uid: notes.at(-1).uid })
+  assert.equal(activity.pending(session), notes.length - 1)
+  await model.command(session, { action: 'setSyncMode', mode: 'off' })
+  assert.equal(activity.pending(session), 0)
+  assert.equal((await new Notebooks({ directory }).view(session)).syncMode, 'off')
+})
+
 await check('a new notebook is empty, on screen, and named rather than numbered twice', async () => {
   const { model, session } = desk('desk-new')
   try {
@@ -935,7 +982,67 @@ await check('a name that is not in the desk is refused instead of starting a str
   }
 })
 
-await check('the desk stops at the cap instead of growing without bound', async () => {
+await check('rename, close, reopen and confirmed deletion preserve the active document across reloads', async () => {
+  const { model, session } = desk('manage-pages')
+  const events = []
+  model.subscribe(session, event => events.push(event))
+  const target = view => ({ notebook: view.notebook, notebookId: view.notebookId })
+  try {
+    const main = await model.view(session)
+    const second = await model.command(session, { action: 'newNotebook' })
+    await model.command(session, { action: 'updateCell', id: second.cells[0].id, source: 'answer = 42' })
+    const rename = name => model.command(session, { action: 'renameNotebook', ...target(second), name })
+    for (const invalid of ['main', ' ', 'a'.repeat(41)]) await assert.rejects(() => rename(invalid))
+    const renamed = await rename('  分析  ')
+    assert.equal(renamed.notebookId, second.notebookId)
+    assert.deepEqual(renamed.notebooks, ['main', '分析'])
+    const closed = await model.command(session, { action: 'closeNotebook', ...target(renamed) })
+    assert.equal(closed.notebook, 'main')
+    assert.deepEqual(closed.closedNotebooks, ['分析'])
+    assert.equal(events.at(-1).type, 'notebook')
+    model.dispose()
+    const restored = await model.command(session, { action: 'switchNotebook', notebook: '分析' })
+    assert.equal(restored.cells[0].source, 'answer = 42')
+    assert.equal(restored.notebookId, second.notebookId)
+    assert.deepEqual(restored.closedNotebooks, [])
+    await assert.rejects(() => model.command(session, { action: 'deleteNotebook', ...target(main), confirm: true }))
+    await assert.rejects(() => model.command(session, { action: 'deleteNotebook', ...target(restored) }))
+    const back = await model.command(session, { action: 'deleteNotebook', ...target(restored), confirm: true })
+    assert.equal(back.notebookId, main.notebookId)
+    model.dispose()
+    await assert.rejects(() => model.command(session, { action: 'switchNotebook', notebook: '分析' }))
+    const fresh = await model.command(session, { action: 'deleteNotebook', ...target(back), confirm: true })
+    assert.equal(fresh.notebooks.length, 1)
+    assert.notEqual(fresh.notebookId, back.notebookId)
+    assert.equal(fresh.cells[0].source, '')
+  } finally {
+    model.dispose()
+  }
+})
+
+await check('small edits defer a large session mirror even when only inactive pages make it heavy', async () => {
+  const { model, session } = desk('heavy-desk')
+  const file = path.join(directory, session + '.json')
+  try {
+    for (let i = 0; i < 2; i++) {
+      await model.command(session, { action: 'addCell', source: 'x'.repeat(140000) })
+      await model.command(session, { action: 'newNotebook' })
+    }
+    model.dispose()
+    const before = readFileSync(file, 'utf8')
+    const small = await model.view(session)
+    for (const source of ['a', 'ab', 'abc']) {
+      await model.command(session, { action: 'updateCell', id: small.cells[0].id, source })
+    }
+    assert.equal(readFileSync(file, 'utf8') === before, true)
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).notebooks[small.notebook].cells[0].source, 'abc')
+  } finally {
+    model.dispose()
+  }
+})
+
+await check('closing frees an open slot, and reopening respects the cap', async () => {
   const { model, session } = desk('desk-cap')
   try {
     await model.view(session)
@@ -945,6 +1052,11 @@ await check('the desk stops at the cap instead of growing without bound', async 
     await assert.rejects(() => model.command(session, { action: 'newNotebook' }), /already holds 12 notebooks/)
     // The refusal leaves the desk alone: the cap is a limit, not a state to recover from.
     assert.equal((await model.view(session)).notebooks.length, 12)
+    await model.command(session, { action: 'closeNotebook', notebook: full.notebook, notebookId: full.notebookId })
+    const added = await model.command(session, { action: 'newNotebook' })
+    assert.equal(added.notebooks.length, 12)
+    assert.notEqual(added.notebook, full.notebook)
+    await assert.rejects(() => model.command(session, { action: 'switchNotebook', notebook: full.notebook }), /Close/)
   } finally {
     model.dispose()
   }
@@ -1118,6 +1230,62 @@ function noteRecorder() {
 
 const LOCAL = { url: 'http://local.test:9003', token: 'local-secret' }
 const REMOTE = { url: 'http://remote.test:9002', password: 'remote-secret' }
+
+await check('remote project selection survives reload, rejects stale actions and protects the original page', async () => {
+  const session = 'remote-pages'
+  const connections = fakeConnections([LOCAL, REMOTE])
+  const writes = []
+  let model
+  const projects = {
+    resolve: (id, server) => model.projectSelection(id, server) ?? 'default',
+    prepare: async () => {},
+    open: async () => ({ nbformat: 4, cells: [{ cell_type: 'code', source: 'remote()', outputs: [] }] }),
+    save: async (server, root, name, document, version) => {
+      writes.push({ server, root, name, document, version })
+      return { version: 'v' + writes.length }
+    },
+  }
+  model = connectedModel(connections, { projects })
+  const first = await model.view(session)
+  const target = { notebookId: first.notebookId, server: first.remote.server, root: 'default' }
+  const set = path => model.command(session, { ...target, action: 'setProject', path })
+  for (const path of ['../wrong', '/absolute', 'a/../b', 'a//b']) await assert.rejects(set(path))
+  const moved = await set('analysis')
+  assert.equal(moved.remote.root, 'analysis')
+  await assert.rejects(set('stale'))
+  target.root = 'analysis'
+  const save = () => model.command(session, { ...target, action: 'saveRemote' })
+  assert.equal((await save()).remote.status, 'saved')
+  model.dispose()
+  model = connectedModel(connections, { projects })
+  assert.equal((await model.view(session)).remote.root, 'analysis')
+  await save()
+  assert.equal(writes[1].version, 'v1')
+  const opened = await model.command(session, { ...target, action: 'openRemote', path: 'example.ipynb' })
+  assert.equal(opened.cells[0].source, 'remote()')
+  assert.notEqual(opened.notebookId, first.notebookId)
+  assert.equal(opened.remote.status, 'local')
+  await assert.rejects(save())
+  const previous = await model.command(session, { action: 'switchNotebook', notebook: first.notebook })
+  assert.equal(previous.cells[0].id, first.cells[0].id)
+  assert.equal(writes.length, 2)
+  model.dispose()
+})
+
+await check('remote failure leaves the local mirror recoverable', async () => {
+  const session = 'offline-project'
+  const connections = fakeConnections([LOCAL])
+  const projects = { resolve: () => 'p', save: async () => { throw new Error('offline') } }
+  const model = connectedModel(connections, { projects })
+  const view = await model.view(session)
+  await model.command(session, { action: 'updateCell', id: view.cells[0].id, source: 'local_only' })
+  const failed = await model.command(session, { action: 'saveRemote', server: view.remote.server, root: 'p', notebookId: view.notebookId })
+  assert.equal(failed.remote.status, 'error')
+  model.dispose()
+  const restored = connectedModel(connections, { projects })
+  assert.equal((await restored.view(session)).cells[0].source, 'local_only')
+  restored.dispose()
+})
 
 await check('the view names the page server, the default and every connection', async () => {
   const connections = fakeConnections([LOCAL, REMOTE])
@@ -1591,8 +1759,8 @@ await check('the route registers when Connection arrives later, not only at moun
   assert.deepEqual(seen, [], 'a pending registration reports nothing yet')
 
   deliver(childContext({ fetch: { register: (route) => { routes.push(route); return () => {} } } }))
-  assert.equal(routes.length, 4, 'the notebook route, its output stream, the asset route, and the export')
-  assert.deepEqual(routes.map((entry) => entry.path).sort(), [ASSET_ROUTE, DOWNLOAD_ROUTE, NOTEBOOK_ROUTE, STREAM_ROUTE].sort())
+  assert.equal(routes.length, 5)
+  assert.deepEqual(routes.map((entry) => entry.path).sort(), [TASK_ROUTE, ASSET_ROUTE, DOWNLOAD_ROUTE, NOTEBOOK_ROUTE, STREAM_ROUTE].sort())
   assert.deepEqual(seen, ['registered'])
 })
 await check('a headless profile reports the panel as unavailable instead of throwing', () => {
@@ -1623,8 +1791,87 @@ const streamRoute = registered.find((entry) => entry.path === STREAM_ROUTE)
 const assetRoute = registered.find((entry) => entry.path === ASSET_ROUTE)
 const downloadRoute = registered.find((entry) => entry.path === DOWNLOAD_ROUTE)
 
+await check('task inventory stays on the selected server and commands reject stale or unconfirmed targets', async () => {
+  const session = 'task-index'
+  const connections = fakeConnections([LOCAL, REMOTE])
+  const desk = connectedModel(connections)
+  const first = await desk.view(session)
+  await desk.command(session, { action: 'updateCell', id: first.cells[0].id, source: 'private_code()' })
+  await desk.command(session, { action: 'newNotebook', server: REMOTE.url })
+  desk.dispose()
+  const model = connectedModel(connections)
+  const runtime = {
+    servers: () => connections.servers().servers,
+    client: () => ({ listKernels: async () => [{ id: 'k', name: 'python3', execution_state: 'idle' }],
+      kernelspecs: async () => ['python3'], json: async () => [{ kernel: { id: 'k' }, path: 'lab.ipynb' }] }),
+    taskBindings: () => new Map(),
+  }
+  const tasks = new JupyterTasks(runtime, model)
+  const server = LOCAL.url
+  const data = await tasks.list(server)
+  const rows = data.pages.filter(page => page.session === session)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].active, false)
+  assert.equal(rows[0].count, 1)
+  assert.deepEqual(data.kernels[0].paths, ['lab.ipynb'])
+  const params = new URLSearchParams({ server, session, notebookId: rows[0].notebookId })
+  const preview = await tasks.preview(params)
+  assert.equal(preview.live, false)
+  assert.equal(preview.cells[0].source, 'private_code()')
+  params.set('server', REMOTE.url)
+  await assert.rejects(tasks.preview(params), /unavailable/)
+  params.set('server', server)
+  params.set('notebookId', 'unknown')
+  await assert.rejects(tasks.preview(params), /unavailable/)
+  assert.doesNotMatch(JSON.stringify(data), /private_code|local-secret|remote-secret/)
+  await assert.rejects(tasks.command({ action: 'shutdown', server, kernelId: 'k' }), /Confirm/)
+  await assert.rejects(tasks.command({ action: 'run', server, ...rows[0], revision: -1, confirm: true }), /changed/)
+  await assert.rejects(tasks.command({ action: 'run', server, ...rows[0] }), /Confirm/)
+  await assert.rejects(tasks.command({ action: 'interrupt', server, ...rows[0], kernelId: 'k', confirm: true }), /ended/)
+  assert.equal(model.snapshot(session).total, 0, 'inventory and preview must not instantiate the desk')
+  await tasks.command({ action: 'open', server, session, notebookId: rows[0].notebookId })
+  assert.equal(model.taskPages(server).find(row => row.session === session).active, true)
+  model.dispose()
+})
+
+await check('task preview route pages through live output without contacting the kernel or changing cells', async () => {
+  const model = connectedModel(fakeConnections([LOCAL]))
+  const session = 'preview-stream'
+  const server = LOCAL.url
+  const { notebookId } = await model.view(session)
+  for (let i = 0; i < 19; i++) await model.command(session, { action: 'addCell', source: 'pass' })
+  const run = model.beginAgentRun(session, 'x'.repeat(10000))
+  const entries = []
+  const tasks = new JupyterTasks({ servers: () => [{ key: server }] }, model)
+  registerNotebookRoutes({ inject: (_, fn) => fn(childContext({ fetch: { register: def => entries.push(def) } })) },
+    { notebooks: model, tasks })
+  const task = entries.find(entry => entry.path === TASK_ROUTE)
+  const preview = async offset => {
+    const params = new URLSearchParams({ session, notebookId, server, offset, preview: '1' })
+    const response = await task.fetch(new Request('http://localhost' + TASK_ROUTE + '?' + params))
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    return response.json()
+  }
+  try {
+    assert.equal((await preview('0')).cells.length, 20)
+    const second = await preview('running')
+    assert.equal(second.start, 20)
+    assert.equal(second.running, 20)
+    assert.equal(second.cells[0].clipped, true)
+    assert.equal(second.cells[0].source.length, 8192)
+    run.onOutput({ kind: 'stream', name: 'stdout', text: 'y'.repeat(20000) })
+    const live = await preview('20')
+    assert.equal(live.cells[0].outputs[0].text.length, 16384)
+    assert.equal((await model.view(session)).cells.at(-1).source.length, 10000)
+  } finally {
+    run.fail(new Error('finished'))
+    model.dispose()
+  }
+})
+
 await check('the registered route carries the panel protocol', () => {
-  assert.equal(registered.length, 4)
+  assert.equal(registered.length, 5)
   assert.deepEqual([...route.methods].sort(), ['GET', 'POST'])
   assert.equal(route.requestBody, 'buffered')
   assert.deepEqual([...streamRoute.methods], ['GET'])
@@ -1690,6 +1937,30 @@ await check('POST with a bad command reports the error without a 500', async () 
 await check('POST with a malformed body reports it', async () => {
   const response = await route.fetch(new Request(`http://127.0.0.1:19387${NOTEBOOK_ROUTE}`, { method: 'POST', body: 'not json' }))
   assert.equal(response.status, 400)
+})
+
+await check('preview and fresh polls return only the requested context and kernel fields', async () => {
+  const registrations = []
+  const model = new Notebooks({
+    directory, activity: new NotebookActivity(),
+    kernelInfo: async (_, options) => ({ id: 'k', state: options.maxAgeMs === 0 ? 'idle' : 'busy' }),
+  })
+  registerNotebookRoutes(
+    { inject: (_, apply) => apply(childContext({ fetch: { register(entry) { registrations.push(entry); return () => {} } } })) },
+    { notebooks: model },
+  )
+  const endpoint = registrations.find(entry => entry.path === NOTEBOOK_ROUTE)
+  const read = async query => (await endpoint.fetch(new Request('http://localhost' + NOTEBOOK_ROUTE + '?sessionId=preview&' + query))).json()
+  const { cells: [cell] } = await read('')
+  const view = await model.command('preview', { action: 'updateCell', id: cell.id, source: 'x = 5' })
+  const result = await read('preview=1')
+  assert.match(result.preview, /x = 5/)
+  assert.equal(result.cells, undefined)
+  const short = await read('since=' + view.revision + '&fresh=1')
+  assert.equal(short.kernel.state, 'idle')
+  assert.equal(short.notes[0].uid, result.notes[0].uid)
+  assert.equal(short.preview, undefined)
+  assert.equal(short.cells, undefined)
 })
 
 await check('the route carries connection commands and never echoes a secret', async () => {
