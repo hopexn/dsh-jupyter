@@ -9,7 +9,7 @@
  * It prints one line per streamed chunk with its arrival time, then the cell's final state.
  */
 
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -20,14 +20,17 @@ const url = process.env.JUPYTER_URL ?? 'http://127.0.0.1:9003/lab'
 const token = process.env.JUPYTER_TOKEN
 const password = process.env.JUPYTER_PASSWORD
 
+// Keep the benchmark kernel and mirrors separate from the user's bindings.
+const directory = mkdtempSync(path.join(tmpdir(), 'dsh-bench-stream-'))
+process.env.DSH_HOME = directory
 const runtime = new JupyterRuntime({ url, token, password })
 const notebooks = new Notebooks({
   execute: (sessionId, code, options) => runtime.execute(sessionId, code, options),
   kernelInfo: (sessionId) => runtime.sessionKernel(sessionId),
-  directory: mkdtempSync(path.join(tmpdir(), 'dsh-bench-notebooks-')),
+  directory: path.join(directory, 'notebooks'),
 })
 
-const sessionId = `bench-stream-${process.pid}`
+const sessionId = 'bench'
 const cell = (await notebooks.view(sessionId)).cells[0]
 const started = performance.now()
 const events = []
@@ -57,5 +60,6 @@ console.log(`\n${streamed.length} chunk(s) over ${total} ms; first at ${streamed
 console.log(`outputs: ${JSON.stringify(final.outputs)}`)
 
 notebooks.dispose()
+await runtime.kernelAction(sessionId, 'shutdown')
 runtime.dispose()
-process.exit(0)
+rmSync(directory, { recursive: true })

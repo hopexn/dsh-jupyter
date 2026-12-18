@@ -11,7 +11,6 @@ const THREADS = 'threads';
 const PAYLOADS = 'payloads';
 const ACTIVE_PREFIX = 'dsh-jupyterlab:active:';
 
-interface ThreadRecord extends ConversationMeta {}
 interface PayloadRecord extends ConversationPayload {
   id: string;
 }
@@ -59,7 +58,6 @@ function normalizeMessages(messages: ChatMessage[]): ChatMessage[] {
  * tool results exist; sending that history to the API would fail.
  */
 export function sanitizeHistory(history: LLMMessage[]): LLMMessage[] {
-  const clean: LLMMessage[] = [];
   for (let index = 0; index < history.length; index += 1) {
     const message = history[index];
     if (message.role === 'assistant' && message.tool_calls?.length) {
@@ -70,16 +68,12 @@ export function sanitizeHistory(history: LLMMessage[]): LLMMessage[] {
         cursor += 1;
       }
       if (expected.size > 0) {
-        break;
+        return history.slice(0, index);
       }
-      clean.push(message);
-      clean.push(...history.slice(index + 1, cursor));
       index = cursor - 1;
-      continue;
     }
-    clean.push(message);
   }
-  return clean;
+  return history.slice();
 }
 
 /**
@@ -87,19 +81,18 @@ export function sanitizeHistory(history: LLMMessage[]): LLMMessage[] {
  * A fallback in-memory store keeps the UI usable in locked-down browsers.
  */
 export class ConversationStore {
-  private _db: Promise<IDBDatabase> | null = null;
-  private _memoryThreads = new Map<string, ThreadRecord>();
+  private _db: Promise<IDBDatabase | null> | null = null;
+  private _memoryThreads = new Map<string, ConversationMeta>();
   private _memoryPayloads = new Map<string, PayloadRecord>();
   private _writeChain: Promise<void> = Promise.resolve();
-  private _fallback = false;
 
-  private _open(): Promise<IDBDatabase> {
+  private _database(): Promise<IDBDatabase | null> {
     if (this._db) {
       return this._db;
     }
-    this._db = new Promise<IDBDatabase>((resolve, reject) => {
+    this._db = new Promise<IDBDatabase | null>((resolve, reject) => {
       if (typeof indexedDB === 'undefined') {
-        reject(new Error('IndexedDB is unavailable'));
+        resolve(null);
         return;
       }
       const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -120,26 +113,17 @@ export class ConversationStore {
       request.onerror = () =>
         reject(request.error ?? new Error('Could not open IndexedDB'));
     }).catch(error => {
-      this._fallback = true;
       // eslint-disable-next-line no-console
       console.warn('dsh-jupyterlab conversation storage falling back to memory', error);
-      throw error;
+      return null;
     });
     return this._db;
   }
 
-  private async _database(): Promise<IDBDatabase | null> {
-    try {
-      return await this._open();
-    } catch {
-      return null;
-    }
-  }
-
   async list(notebookPath: string): Promise<ConversationMeta[]> {
     const db = await this._database();
-    let records: ThreadRecord[];
-    if (!db || this._fallback) {
+    let records: ConversationMeta[];
+    if (!db) {
       records = [...this._memoryThreads.values()].filter(
         record => record.notebookPath === notebookPath
       );
@@ -157,19 +141,17 @@ export class ConversationStore {
     id: string
   ): Promise<{ meta: ConversationMeta; payload: ConversationPayload } | null> {
     const db = await this._database();
-    let meta: ConversationMeta | null = null;
-    let payload: PayloadRecord | null = null;
-    if (!db || this._fallback) {
-      meta = this._memoryThreads.get(id) ?? null;
-      payload = this._memoryPayloads.get(id) ?? null;
+    let meta: ConversationMeta | undefined;
+    let payload: PayloadRecord | undefined;
+    if (!db) {
+      meta = this._memoryThreads.get(id);
+      payload = this._memoryPayloads.get(id);
     } else {
       const transaction = db.transaction([THREADS, PAYLOADS], 'readonly');
-      const [thread, storedPayload] = await Promise.all([
+      [meta, payload] = await Promise.all([
         requestResult(transaction.objectStore(THREADS).get(id)),
         requestResult(transaction.objectStore(PAYLOADS).get(id))
       ]);
-      meta = (thread as ThreadRecord | undefined) ?? null;
-      payload = (storedPayload as PayloadRecord | undefined) ?? null;
     }
     if (!meta) {
       return null;
@@ -185,16 +167,12 @@ export class ConversationStore {
   }
 
   async save(meta: ConversationMeta, payload: ConversationPayload): Promise<void> {
-    const thread: ThreadRecord = { ...meta };
-    const content: PayloadRecord = {
-      id: meta.id,
-      messages: normalizeMessages(payload.messages),
-      history: sanitizeHistory(payload.history),
-      ...(payload.usage ? { usage: payload.usage } : {})
-    };
+    const thread = { ...meta };
+    // A snapshot can still be streaming. Only load() knows it is being resumed.
+    const content: PayloadRecord = { id: meta.id, ...payload };
     const write = async (): Promise<void> => {
       const db = await this._database();
-      if (!db || this._fallback) {
+      if (!db) {
         this._memoryThreads.set(meta.id, thread);
         this._memoryPayloads.set(meta.id, content);
         return;
@@ -214,12 +192,9 @@ export class ConversationStore {
    * document identity instead of the old path string.
    */
   async reassignNotebook(fromPath: string, toPath: string): Promise<void> {
-    if (!fromPath || !toPath || fromPath === toPath) {
-      return;
-    }
     const write = async (): Promise<void> => {
       const db = await this._database();
-      if (!db || this._fallback) {
+      if (!db) {
         for (const [id, record] of this._memoryThreads) {
           if (record.notebookPath === fromPath) {
             this._memoryThreads.set(id, { ...record, notebookPath: toPath });
@@ -228,7 +203,7 @@ export class ConversationStore {
         return;
       }
       const read = db.transaction(THREADS, 'readonly');
-      const records = await requestResult<ThreadRecord[]>(
+      const records = await requestResult<ConversationMeta[]>(
         read.objectStore(THREADS).index('notebookPath').getAll(fromPath)
       );
       if (records.length === 0) {
@@ -248,7 +223,7 @@ export class ConversationStore {
   async delete(id: string): Promise<void> {
     const remove = async (): Promise<void> => {
       const db = await this._database();
-      if (!db || this._fallback) {
+      if (!db) {
         this._memoryThreads.delete(id);
         this._memoryPayloads.delete(id);
         return;

@@ -44,7 +44,7 @@ function fakeRuntime() {
   const runs = []
   /** `{sessionId, server}` per kernel-status read: the header must describe the page's kernel. */
   const kernelQueries = []
-  let kernel = { id: 'kernel-1', name: 'python3', state: 'idle' }
+  const kernel = { id: 'kernel-1', name: 'python3', state: 'idle' }
   let next = 1
   const reply = (code, options = {}) => {
     if (code.includes('raise')) {
@@ -125,7 +125,6 @@ function fakeRuntime() {
         return kernel
       },
     },
-    setKernel: (value) => { kernel = value },
   }
 }
 
@@ -1834,6 +1833,37 @@ await check('task inventory stays on the selected server and commands reject sta
   model.dispose()
 })
 
+await check('manager route lists and updates connections without a session or a kernel request', async () => {
+  const registry = fakeConnections()
+  const model = connectedModel(registry)
+  const tasks = new JupyterTasks({
+    servers: () => registry.servers().servers,
+    connectServer: registry.connectServer,
+    removeServer: registry.forgetServer,
+  }, model)
+  const entries = []
+  registerNotebookRoutes({ inject: (_, fn) => fn(childContext({ fetch: { register: def => entries.push(def) } })) },
+    { notebooks: model, tasks })
+  const route = entries.find(entry => entry.path === TASK_ROUTE)
+  const request = async command => {
+    const options = command && { method: 'POST', body: JSON.stringify(command) }
+    const response = await route.fetch(new Request('http://localhost' + TASK_ROUTE + '?connections=1', options))
+    return response.json()
+  }
+  try {
+    assert.deepEqual(await request(), { servers: [] })
+    const result = await request({ action: 'connectServer', url: LOCAL.url, token: 'private-token', kernelName: 'ignored' })
+    assert.deepEqual(result, { ok: true, server: LOCAL.url })
+    assert.deepEqual(registry.probes, [{ url: LOCAL.url, token: 'private-token' }])
+    assert.doesNotMatch(JSON.stringify(await request()), /private-token/)
+    registry.state.failProbe = true
+    assert.match((await request({ action: 'connectServer', url: LOCAL.url, name: 'bad' })).error, /401/)
+    assert.equal((await request()).servers.length, 1)
+    assert.ok((await request({ action: 'forgetServer', server: LOCAL.url, confirm: true })).ok)
+    assert.deepEqual(await request(), { servers: [] })
+  } finally { model.dispose() }
+})
+
 await check('task preview route pages through live output without contacting the kernel or changing cells', async () => {
   const model = connectedModel(fakeConnections([LOCAL]))
   const session = 'preview-stream'
@@ -2038,6 +2068,33 @@ await check('the download route without a session reports the error', async () =
   const response = await downloadRoute.fetch(new Request(`http://127.0.0.1:19387${DOWNLOAD_ROUTE}`, { method: 'GET' }))
   assert.equal(response.status, 200, 'a client-visible failure, not a server fault')
   assert.match((await response.json()).error, /sessionId is required/)
+})
+
+await check('aborting the request or cancelling the reader releases the stream subscription once', async () => {
+  const routes = []
+  let subscriptions = 0
+  const model = {
+    subscribe(session, listener) {
+      subscriptions++
+      listener({ type: 'text', text: 'pending flush' })
+      return () => { subscriptions-- }
+    },
+  }
+  registerNotebookRoutes({ inject: (_, fn) => fn(childContext({ fetch: { register: route => routes.push(route) } })) },
+    { notebooks: model })
+  const stream = routes.find(route => route.path === STREAM_ROUTE)
+  for (const cancel of [false, true]) {
+    const controller = new AbortController()
+    const request = new Request(`http://localhost${STREAM_ROUTE}?sessionId=${SESSION}`, { signal: controller.signal })
+    const reader = stream.fetch(request).body.getReader()
+    assert.equal(subscriptions, 1)
+    assert.match(new TextDecoder().decode((await reader.read()).value), /: connected/)
+    if (cancel) await reader.cancel()
+    assert.equal(subscriptions, cancel ? 0 : 1)
+    controller.abort()
+    assert.equal((await reader.read()).done, true)
+    assert.equal(subscriptions, 0)
+  }
 })
 
 await check('the stream route pushes a running cell\'s output as it arrives', async () => {

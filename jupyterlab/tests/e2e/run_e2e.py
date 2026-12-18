@@ -93,7 +93,7 @@ def wait_for_server(url: str, timeout: float = 60) -> None:
             with urllib.request.urlopen(url, timeout=2) as response:
                 if response.status < 500:
                     return
-        except Exception:
+        except OSError:
             time.sleep(0.25)
     raise RuntimeError(f"JupyterLab did not start: {url}")
 
@@ -203,10 +203,10 @@ def wait_for_chat_idle(page: Page, timeout: int = 120000) -> None:
 
 
 def test_native_and_ai_editing(
-    page: Page, mock: MockDeepSeek, page_errors: list[str]
+    page: Page, mock: MockDeepSeek, port: int
 ) -> None:
     page.goto(
-        f"http://127.0.0.1:{JUPYTER_PORT}/lab/tree/playground.ipynb?token={TOKEN}",
+        f"http://127.0.0.1:{port}/lab/tree/playground.ipynb?token={TOKEN}",
         wait_until="domcontentloaded",
         timeout=120000,
     )
@@ -593,7 +593,7 @@ def test_native_and_ai_editing(
     )
 
     page.goto(
-        f"http://127.0.0.1:{JUPYTER_PORT}/lab/tree/renamed-playground.ipynb?token={TOKEN}",
+        f"http://127.0.0.1:{port}/lab/tree/renamed-playground.ipynb?token={TOKEN}",
         wait_until="domcontentloaded",
         timeout=120000,
     )
@@ -606,27 +606,31 @@ def test_native_and_ai_editing(
     expect(page.locator(".dsh-thread-title")).to_contain_text("E2E_INSERT_RUN")
     print("PASS notebook rename keeps conversation association")
 
-    assert mock.requests, "mock DeepSeek received no requests"
+    send_prompt(page, "E2E_EMPTY")
+    assistant = page.locator(".dsh-message-assistant").last
+    expect(assistant).to_contain_text("模型没有返回文字或操作")
+    expect(page.get_by_test_id("send-button")).to_be_visible()
+    send_prompt(page, "请再试一次")
+    expect(assistant).to_contain_text("这是一个 E2E 文本回复。")
+    assert all("E2E_EMPTY" not in (msg.get("content") or "")
+               for msg in mock.requests[-1]["messages"])
+    print("PASS failed turn rolls back history and accepts a retry")
+
     print(f"PASS mock model request count: {len(mock.requests)}")
 
 
-JUPYTER_PORT = 0
-
-
 def main() -> int:
-    global JUPYTER_PORT
     mock = MockDeepSeek(delay_seconds=4.0)
     mock.start()
     temp_dir = tempfile.TemporaryDirectory(prefix="dsh-jupyterlab-e2e-")
     root = Path(temp_dir.name)
     write_notebook(root)
-    JUPYTER_PORT = free_port()
-    jupyter = start_jupyter(root, JUPYTER_PORT, mock.base_url)
-    browser = None
+    port = free_port()
+    jupyter = start_jupyter(root, port, mock.base_url)
     failed = False
     try:
         wait_for_server(
-            f"http://127.0.0.1:{JUPYTER_PORT}/lab?token={TOKEN}"
+            f"http://127.0.0.1:{port}/lab?token={TOKEN}"
         )
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
@@ -654,7 +658,7 @@ def main() -> int:
                     else None
                 ),
             )
-            test_native_and_ai_editing(page, mock, page_errors)
+            test_native_and_ai_editing(page, mock, port)
             # JupyterLab 4.5 has a known notebook content-visibility observer
             # error when an open notebook is renamed (jlab_core, not the
             # extension). Keep any other page error fatal.

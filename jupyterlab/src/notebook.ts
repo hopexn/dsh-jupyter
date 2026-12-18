@@ -1,42 +1,19 @@
-import { NotebookPanel } from '@jupyterlab/notebook';
-import { Notebook, NotebookActions } from '@jupyterlab/notebook';
-import { Cell, ICodeCellModel } from '@jupyterlab/cells';
-import { NotebookFocusState, ToolOutcome } from './types';
+import { Notebook, NotebookActions, NotebookPanel } from '@jupyterlab/notebook';
+import { Cell, ICodeCellModel, isCodeCellModel } from '@jupyterlab/cells';
+import { NOTEBOOK_TOOLS } from './tools';
+import {
+  CellSnapshot,
+  CellType,
+  NotebookFocusState,
+  NotebookSnapshot,
+  ToolOutcome
+} from './types';
 
-export interface NotebookBridgeOptions {
-  /** Maximum characters of cell source included in one model context. */
-  contextBudget?: number;
-  perCellSourceLimit?: number;
-}
-
-export interface ModelContext {
-  text: string;
-  cellCount: number;
-  activeCellId: string | null;
-}
-
-interface SnapshotCell {
-  id: string;
-  index: number;
-  type: 'code' | 'markdown' | 'raw';
-  source: string;
-  executionCount?: number | null;
-  outputs?: string;
-}
-
-export interface Snapshot {
-  path: string;
-  name: string;
-  cells: SnapshotCell[];
-  activeCellId: string | null;
-  selectedCellIds: string[];
-  kernelStatus: string;
-  dirty: boolean;
-}
-
+// ANSI color sequences in Jupyter tracebacks start with ESC.
+// eslint-disable-next-line no-control-regex
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
-const DEFAULT_CONTEXT_BUDGET = 90000;
-const DEFAULT_PER_CELL_LIMIT = 12000;
+const CONTEXT_BUDGET = 90000;
+const PER_CELL_LIMIT = 12000;
 const UI_PREVIEW_LIMIT = 700;
 
 export function hashSource(source: string): string {
@@ -57,24 +34,10 @@ export function hashSource(source: string): string {
  * bridge never patches the notebook JSON wholesale.
  */
 export class NotebookBridge {
-  readonly panel: NotebookPanel;
   private readonly _known = new Map<string, string>();
-  private readonly _contextBudget: number;
-  private readonly _perCellLimit: number;
-  private _recentEditing: {
-    cellId: string;
-    cellIndex: number;
-    at: number;
-    cursor: { line: number; column: number } | null;
-    selectedText: string;
-    selectedLines: number;
-  } | null = null;
+  private _recentEditing: NotebookFocusState['recentEditing'] = null;
 
-  constructor(panel: NotebookPanel, options: NotebookBridgeOptions = {}) {
-    this.panel = panel;
-    this._contextBudget = options.contextBudget ?? DEFAULT_CONTEXT_BUDGET;
-    this._perCellLimit = options.perCellSourceLimit ?? DEFAULT_PER_CELL_LIMIT;
-  }
+  constructor(readonly panel: NotebookPanel) {}
 
   get notebook(): Notebook {
     return this.panel.content;
@@ -82,10 +45,6 @@ export class NotebookBridge {
 
   get isDisposed(): boolean {
     return this.panel.isDisposed || this.notebook.isDisposed;
-  }
-
-  cellCount(): number {
-    return this.notebook.widgets.length;
   }
 
   /**
@@ -162,20 +121,19 @@ export class NotebookBridge {
   }
 
   /** Snapshot the current notebook, including outputs when requested. */
-  snapshot(options: { includeOutputs?: boolean } = {}): Snapshot {
-    const includeOutputs = options.includeOutputs ?? true;
-    const cells: SnapshotCell[] = this.notebook.widgets.map((cell, index) => {
+  private _snapshot(includeOutputs: boolean): NotebookSnapshot {
+    const cells: CellSnapshot[] = this.notebook.widgets.map((cell, index) => {
       const model = cell.model;
-      const item: SnapshotCell = {
+      const item: CellSnapshot = {
         id: model.id,
         index,
-        type: model.type as 'code' | 'markdown' | 'raw',
+        type: model.type,
         source: model.sharedModel.getSource()
       };
-      if (model.type === 'code') {
-        item.executionCount = (model as ICodeCellModel).executionCount;
+      if (isCodeCellModel(model)) {
+        item.executionCount = model.executionCount;
         if (includeOutputs) {
-          item.outputs = formatOutputs((model as ICodeCellModel).outputs.toJSON());
+          item.outputs = formatOutputs(model.outputs.toJSON());
         }
       }
       return item;
@@ -197,8 +155,8 @@ export class NotebookBridge {
    * turn. Full cell sources are recorded as revisions; manual edits made after
    * this snapshot therefore cause a safe conflict instead of being overwritten.
    */
-  buildModelContext(): ModelContext {
-    const snapshot = this.snapshot({ includeOutputs: true });
+  buildModelContext(): string {
+    const snapshot = this._snapshot(true);
     const activeIndex = snapshot.cells.findIndex(
       cell => cell.id === snapshot.activeCellId
     );
@@ -259,21 +217,16 @@ export class NotebookBridge {
 
     const blocks: string[] = [];
     let used = header.length;
-    let truncatedCount = 0;
 
     for (const cell of snapshot.cells) {
       const source = cell.source;
-      const completeSource = source.length <= this._perCellLimit;
+      const completeSource = source.length <= PER_CELL_LIMIT;
       const sourceForContext = completeSource
         ? source
-        : `${source.slice(0, this._perCellLimit)}\n... [source truncated; use read_cell to see the rest]`;
-      const outputs =
-        cell.outputs && cell.outputs.length > 0
-          ? `\nOutputs:\n${truncate(cell.outputs, 1400)}`
-          : '';
+        : `${source.slice(0, PER_CELL_LIMIT)}\n... [source truncated; use read_cell to see the rest]`;
+      const outputs = cell.outputs ? `\nOutputs:\n${truncate(cell.outputs, 1400)}` : '';
       const block = this._formatCellBlock(cell, sourceForContext, outputs);
-      if (used + block.length > this._contextBudget) {
-        truncatedCount += snapshot.cells.length - blocks.length;
+      if (used + block.length > CONTEXT_BUDGET) {
         break;
       }
       blocks.push(block);
@@ -283,8 +236,8 @@ export class NotebookBridge {
       }
     }
 
+    const truncatedCount = snapshot.cells.length - blocks.length;
     const footer = [
-      '',
       truncatedCount > 0
         ? `[${truncatedCount} trailing cell(s) omitted to respect the context budget. Use read_notebook with cell_ids if you need them.]`
         : '',
@@ -293,11 +246,7 @@ export class NotebookBridge {
       .filter(Boolean)
       .join('\n');
 
-    return {
-      text: `${header}${blocks.join('\n')}${footer}`,
-      cellCount: snapshot.cells.length,
-      activeCellId: snapshot.activeCellId
-    };
+    return `${header}${blocks.join('\n')}${footer}`;
   }
 
   /** Execute one of the notebook tools. */
@@ -310,23 +259,38 @@ export class NotebookBridge {
       );
     }
     try {
-      switch (name) {
-        case 'read_notebook':
-          return this._readNotebook(args);
+      const tool = NOTEBOOK_TOOLS.find(item => item.function.name === name)?.function
+        .name;
+      if (!tool) {
+        return failure('unknown_tool', `未知工具：${name}`);
+      }
+      if (tool === 'read_notebook') {
+        return this._readNotebook(args);
+      }
+      if (tool === 'insert_cell') {
+        return this._insertCell(args);
+      }
+
+      const cellId = requireString(args, 'cell_id');
+      const cell = this._findCell(cellId);
+      if (!cell) {
+        return failure(
+          'cell_not_found',
+          `找不到单元格 ${cellId}。`,
+          '请先调用 read_notebook。'
+        );
+      }
+      switch (tool) {
         case 'read_cell':
-          return this._readCell(args);
-        case 'insert_cell':
-          return this._insertCell(args);
+          return this._readCell(cell);
         case 'update_cell':
-          return this._updateCell(args);
+          return this._updateCell(cell, args);
         case 'delete_cell':
-          return this._deleteCell(args);
+          return this._deleteCell(cell);
         case 'move_cell':
-          return this._moveCell(args);
+          return this._moveCell(cell, args);
         case 'execute_cell':
-          return await this._executeCell(args);
-        default:
-          return failure('unknown_tool', `未知工具：${name}`);
+          return await this._executeCell(cell);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -339,7 +303,7 @@ export class NotebookBridge {
     const requested = Array.isArray(args.cell_ids)
       ? new Set(args.cell_ids.filter((id): id is string => typeof id === 'string'))
       : null;
-    const snapshot = this.snapshot({ includeOutputs });
+    const snapshot = this._snapshot(includeOutputs);
     const cells = snapshot.cells
       .filter(cell => !requested || requested.has(cell.id))
       .map(cell => {
@@ -367,23 +331,14 @@ export class NotebookBridge {
     };
   }
 
-  private _readCell(args: Record<string, unknown>): ToolOutcome {
-    const cellId = requireString(args, 'cell_id');
-    const cell = this._findCell(cellId);
-    if (!cell) {
-      return failure(
-        'cell_not_found',
-        `找不到单元格 ${cellId}。`,
-        '请先调用 read_notebook。'
-      );
-    }
+  private _readCell(cell: Cell): ToolOutcome {
+    const cellId = cell.model.id;
     const source = cell.model.sharedModel.getSource();
     this._known.set(cellId, hashSource(source));
     const index = this.notebook.widgets.indexOf(cell);
-    const outputs =
-      cell.model.type === 'code'
-        ? formatOutputs((cell.model as ICodeCellModel).outputs.toJSON())
-        : '';
+    const outputs = isCodeCellModel(cell.model)
+      ? formatOutputs(cell.model.outputs.toJSON())
+      : '';
     return {
       ok: true,
       summary: `已读取单元格 ${index + 1}`,
@@ -416,14 +371,14 @@ export class NotebookBridge {
       index = Math.max(0, Math.min(this.notebook.widgets.length, Number(args.index)));
     }
 
-    const cellData: Record<string, unknown> = {
+    const cellData = {
       cell_type: cellType,
       source,
       metadata: cellType === 'code' ? { trusted: true } : {}
     };
     const restoreFocus = this._captureFocus();
     const shared = this.notebook.model!.sharedModel;
-    const inserted = shared.insertCell(index, cellData as any);
+    const inserted = shared.insertCell(index, cellData);
     this._known.set(inserted.id, hashSource(source));
     restoreFocus();
     this._flashCell(inserted.id);
@@ -436,17 +391,9 @@ export class NotebookBridge {
     };
   }
 
-  private _updateCell(args: Record<string, unknown>): ToolOutcome {
-    const cellId = requireString(args, 'cell_id');
+  private _updateCell(cell: Cell, args: Record<string, unknown>): ToolOutcome {
+    const cellId = cell.model.id;
     const source = requireString(args, 'source', true);
-    const cell = this._findCell(cellId);
-    if (!cell) {
-      return failure(
-        'cell_not_found',
-        `找不到单元格 ${cellId}。`,
-        '请先调用 read_notebook。'
-      );
-    }
     if (cell.model.getMetadata('editable') === false) {
       return failure('cell_readonly', '该单元格是只读的，不能修改。');
     }
@@ -479,15 +426,13 @@ export class NotebookBridge {
       );
     }
 
-    const oldSource = current;
     const cellType = args.cell_type ? parseCellType(args.cell_type) : null;
     const index = this.notebook.widgets.indexOf(cell);
-    let changedType = false;
+    const changedType = cellType !== null && cellType !== cell.model.type;
     const restoreFocus = this._captureFocus();
 
-    if (cellType && cellType !== cell.model.type) {
+    if (changedType) {
       this._replaceCellWithType(cell, cellType, source);
-      changedType = true;
     } else {
       cell.model.sharedModel.setSource(source);
     }
@@ -495,7 +440,8 @@ export class NotebookBridge {
     restoreFocus();
     this._flashCell(cellId);
 
-    const lineDelta = lineCount(source) - lineCount(oldSource);
+    const lines = lineCount(source);
+    const lineDelta = lines - lineCount(current);
     const deltaLabel =
       lineDelta === 0 ? '' : lineDelta > 0 ? `，+${lineDelta} 行` : `，${lineDelta} 行`;
     return {
@@ -506,28 +452,17 @@ export class NotebookBridge {
         cell_id: cellId,
         index: index + 1,
         cell_type: cellType ?? cell.model.type,
-        line_count: lineCount(source)
+        line_count: lines
       }
     };
   }
 
-  private _deleteCell(args: Record<string, unknown>): ToolOutcome {
-    const cellId = requireString(args, 'cell_id');
-    const cell = this._findCell(cellId);
-    if (!cell) {
-      return failure(
-        'cell_not_found',
-        `找不到单元格 ${cellId}。`,
-        '请先调用 read_notebook。'
-      );
-    }
+  private _deleteCell(cell: Cell): ToolOutcome {
+    const cellId = cell.model.id;
     if (cell.model.getMetadata('deletable') === false) {
       return failure('cell_readonly', '该单元格不可删除。');
     }
-    if (
-      cell.model.type === 'code' &&
-      (cell.model as ICodeCellModel).executionState === 'running'
-    ) {
+    if (isCodeCellModel(cell.model) && cell.model.executionState === 'running') {
       return failure('cell_running', '这个单元格正在执行，不能删除。');
     }
     if (
@@ -540,8 +475,9 @@ export class NotebookBridge {
         '请先按 Esc 退出编辑。'
       );
     }
+    const current = cell.model.sharedModel.getSource();
     const previous = this._known.get(cellId);
-    if (previous && previous !== hashSource(cell.model.sharedModel.getSource())) {
+    if (previous && previous !== hashSource(current)) {
       return failure(
         'stale_cell',
         '这个单元格在你上次读取后被手动修改过，我没有删除它。',
@@ -557,7 +493,7 @@ export class NotebookBridge {
     }
 
     const index = this.notebook.widgets.indexOf(cell);
-    const preview = truncate(cell.model.sharedModel.getSource(), 300);
+    const preview = truncate(current, 300);
     const restoreFocus = this._captureFocus();
     this.notebook.model!.sharedModel.deleteCell(index);
     this._known.delete(cellId);
@@ -570,16 +506,8 @@ export class NotebookBridge {
     };
   }
 
-  private _moveCell(args: Record<string, unknown>): ToolOutcome {
-    const cellId = requireString(args, 'cell_id');
-    const cell = this._findCell(cellId);
-    if (!cell) {
-      return failure(
-        'cell_not_found',
-        `找不到单元格 ${cellId}。`,
-        '请先调用 read_notebook。'
-      );
-    }
+  private _moveCell(cell: Cell, args: Record<string, unknown>): ToolOutcome {
+    const cellId = cell.model.id;
     if (
       this.notebook.mode === 'edit' &&
       this.notebook.activeCell?.model.id === cellId
@@ -621,16 +549,8 @@ export class NotebookBridge {
     };
   }
 
-  private async _executeCell(args: Record<string, unknown>): Promise<ToolOutcome> {
-    const cellId = requireString(args, 'cell_id');
-    const cell = this._findCell(cellId);
-    if (!cell) {
-      return failure(
-        'cell_not_found',
-        `找不到单元格 ${cellId}。`,
-        '请先调用 read_notebook。'
-      );
-    }
+  private async _executeCell(cell: Cell): Promise<ToolOutcome> {
+    const cellId = cell.model.id;
     if (cell.model.type !== 'code') {
       return failure('not_code_cell', '只有代码单元格可以执行。');
     }
@@ -670,10 +590,10 @@ export class NotebookBridge {
     if (!afterCell) {
       return failure('cell_removed', '单元格在执行期间被删除，无法读取输出。');
     }
-    const outputs = formatOutputs((afterCell.model as ICodeCellModel).outputs.toJSON());
-    const errorOutput = findErrorOutput(
-      (afterCell.model as ICodeCellModel).outputs.toJSON()
-    );
+    const model = afterCell.model as ICodeCellModel;
+    const rawOutputs = model.outputs.toJSON();
+    const outputs = formatOutputs(rawOutputs);
+    const errorOutput = findErrorOutput(rawOutputs);
     this._flashCell(cellId);
 
     if (errorOutput) {
@@ -712,7 +632,7 @@ export class NotebookBridge {
       data: {
         cell_id: cellId,
         index: index + 1,
-        execution_count: (afterCell.model as ICodeCellModel).executionCount ?? null,
+        execution_count: model.executionCount,
         outputs
       }
     };
@@ -757,11 +677,7 @@ export class NotebookBridge {
     };
   }
 
-  private _replaceCellWithType(
-    cell: Cell,
-    cellType: 'code' | 'markdown' | 'raw',
-    source: string
-  ): void {
+  private _replaceCellWithType(cell: Cell, cellType: CellType, source: string): void {
     const notebook = this.notebook;
     const shared = notebook.model!.sharedModel;
     const index = notebook.widgets.indexOf(cell);
@@ -816,7 +732,7 @@ export class NotebookBridge {
   }
 
   private _formatCellBlock(
-    cell: SnapshotCell,
+    cell: CellSnapshot,
     source: string,
     outputs: string
   ): string {
@@ -837,14 +753,14 @@ export class NotebookBridge {
   }
 }
 
-function parseCellType(value: unknown): 'code' | 'markdown' | 'raw' {
+function parseCellType(value: unknown): CellType {
   if (value === 'code' || value === 'markdown' || value === 'raw') {
     return value;
   }
   throw new Error(`不支持的单元格类型：${String(value)}`);
 }
 
-function cellTypeLabel(type: 'code' | 'markdown' | 'raw'): string {
+function cellTypeLabel(type: CellType): string {
   return type === 'code' ? '代码' : type === 'markdown' ? ' Markdown ' : '原始';
 }
 
@@ -869,8 +785,7 @@ function failure(code: string, message: string, hint?: string): ToolOutcome {
     ok: false,
     summary: message,
     detail: hint ? `${message}\n\n${hint}` : message,
-    error: { code, message, hint },
-    data: { error: message, code, hint: hint ?? null }
+    error: { code, message, hint }
   };
 }
 

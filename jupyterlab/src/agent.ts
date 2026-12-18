@@ -9,7 +9,7 @@ import {
   TokenUsage,
   ToolOutcome
 } from './types';
-import { ChatRequestError, LLMClient } from './llm';
+import { LLMClient } from './llm';
 
 export interface AgentCallbacks {
   onTextDelta: (text: string) => void;
@@ -17,14 +17,7 @@ export interface AgentCallbacks {
   onToolStart: (call: FinalToolCall) => void;
   onToolEnd: (call: FinalToolCall, outcome: ToolOutcome, durationMs: number) => void;
   onStatus: (status: 'thinking' | 'streaming' | 'tools') => void;
-  onUsage?: (usage: TokenUsage | null, durationMs: number) => void;
-}
-
-export class AgentError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'AgentError';
-  }
+  onUsage: (usage: TokenUsage | null, durationMs: number) => void;
 }
 
 const MAX_TOOL_ROUNDS = 10;
@@ -97,9 +90,8 @@ export async function runAgentTurn(options: RunAgentOptions): Promise<void> {
       throw new DOMException('aborted', 'AbortError');
     }
     callbacks.onStatus(round === 0 ? 'thinking' : 'tools');
-    const context = bridge.buildModelContext();
     const messages: LLMMessage[] = [
-      { role: 'system', content: buildSystemPrompt(context.text) },
+      { role: 'system', content: buildSystemPrompt(bridge.buildModelContext()) },
       ...history
     ];
 
@@ -124,16 +116,16 @@ export async function runAgentTurn(options: RunAgentOptions): Promise<void> {
       }
     );
 
-    callbacks.onUsage?.(result.usage, Date.now() - startedAt);
+    callbacks.onUsage(result.usage, Date.now() - startedAt);
 
     if (result.toolCalls.length === 0) {
+      if (!result.content.trim() && !result.reasoning.trim()) {
+        throw new Error('模型没有返回文字或操作，请重试。');
+      }
       history.push({
         role: 'assistant',
-        content: result.content || ''
+        content: result.content
       });
-      if (!result.content.trim() && !result.reasoning.trim()) {
-        throw new AgentError('模型没有返回文字或操作，请重试。');
-      }
       return;
     }
 
@@ -161,64 +153,36 @@ export async function runAgentTurn(options: RunAgentOptions): Promise<void> {
       history.push({
         role: 'tool',
         tool_call_id: call.id,
-        content: JSON.stringify(toModelPayload(call, outcome))
+        content: JSON.stringify(toModelPayload(outcome))
       });
     }
   }
 
-  throw new AgentError(
-    `工具调用超过 ${MAX_TOOL_ROUNDS} 轮，已停止。请把任务拆小一些再试。`
-  );
+  throw new Error(`工具调用超过 ${MAX_TOOL_ROUNDS} 轮，已停止。请把任务拆小一些再试。`);
 }
 
 async function executeToolCall(
   bridge: NotebookBridge,
   call: FinalToolCall
 ): Promise<ToolOutcome> {
-  let args: Record<string, unknown>;
+  let args: Record<string, unknown> | null;
   try {
-    args = parseArguments(call.arguments);
-  } catch (error) {
+    args = JSON.parse(call.arguments);
+  } catch {
+    args = null;
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    const message = '工具参数不是合法的 JSON 对象。';
     return {
       ok: false,
-      summary: '工具参数不是合法的 JSON 对象。',
-      error: {
-        code: 'invalid_arguments',
-        message: error instanceof Error ? error.message : String(error)
-      },
-      data: { error: 'invalid_arguments' }
+      summary: message,
+      error: { code: 'invalid_arguments', message }
     };
   }
-  try {
-    return await bridge.execute(call.name, args);
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw error;
-    }
-    return {
-      ok: false,
-      summary: `工具执行异常：${error instanceof Error ? error.message : String(error)}`,
-      error: {
-        code: 'tool_exception',
-        message: error instanceof Error ? error.message : String(error)
-      },
-      data: { error: 'tool_exception' }
-    };
-  }
+  return bridge.execute(call.name, args);
 }
 
-function parseArguments(raw: string): Record<string, unknown> {
-  if (!raw || !raw.trim()) {
-    return {};
-  }
-  const parsed = JSON.parse(raw);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('工具参数必须是一个对象。');
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function toModelPayload(call: FinalToolCall, outcome: ToolOutcome): unknown {
+function toModelPayload(outcome: ToolOutcome): unknown {
   if (outcome.ok) {
     return {
       ok: true,
@@ -228,11 +192,9 @@ function toModelPayload(call: FinalToolCall, outcome: ToolOutcome): unknown {
   }
   return {
     ok: false,
-    error: outcome.error?.message ?? outcome.summary,
-    code: outcome.error?.code ?? 'tool_error',
-    hint: outcome.error?.hint ?? null,
+    error: outcome.error.message,
+    code: outcome.error.code,
+    hint: outcome.error.hint ?? null,
     ...outcome.data
   };
 }
-
-export { ChatRequestError };

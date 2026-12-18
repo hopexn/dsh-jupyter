@@ -33,9 +33,10 @@ def test_clean_message_keeps_tool_call_and_drops_unknown_fields():
     assert message["tool_calls"][0]["function"]["name"] == "read_notebook"
 
 
-def test_clean_message_rejects_unknown_role():
+@pytest.mark.parametrize("role", ["developer", [], {}])
+def test_clean_message_rejects_unknown_role(role):
     with pytest.raises(ValueError):
-        _clean_message({"role": "developer", "content": "hi"})
+        _clean_message({"role": role, "content": "hi"})
 
 
 def test_clean_tool_message_requires_call_id():
@@ -81,13 +82,9 @@ def test_upstream_error_message_handles_plain_text():
     assert "bad gateway" in message
 
 
-def _build_body(payload):
-    return ChatHandler._build_upstream_body(object.__new__(ChatHandler), payload)
-
-
 def test_build_body_forwards_model_and_effort(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-flash")
-    body = _build_body(
+    body = ChatHandler._build_upstream_body(
         {
             "messages": [{"role": "user", "content": "hi"}],
             "model": "deepseek-v4-pro",
@@ -102,7 +99,7 @@ def test_build_body_forwards_model_and_effort(monkeypatch):
 
 def test_build_body_rejects_unsupported_effort():
     with pytest.raises(ValueError):
-        _build_body(
+        ChatHandler._build_upstream_body(
             {
                 "messages": [{"role": "user", "content": "hi"}],
                 "reasoning_effort": "ultra",
@@ -112,7 +109,7 @@ def test_build_body_rejects_unsupported_effort():
 
 def test_build_body_rejects_unsafe_model_id():
     with pytest.raises(ValueError):
-        _build_body(
+        ChatHandler._build_upstream_body(
             {
                 "messages": [{"role": "user", "content": "hi"}],
                 "model": "bad model",

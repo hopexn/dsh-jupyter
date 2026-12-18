@@ -2,8 +2,8 @@ import { ServerConnection } from '@jupyterlab/services';
 import { URLExt } from '@jupyterlab/coreutils';
 import { INotebookTracker, NotebookPanel } from '@jupyterlab/notebook';
 
-import { AgentError, runAgentTurn } from './agent';
-import { ChatRequestError, LLMClient } from './llm';
+import { runAgentTurn } from './agent';
+import { ChatRequestError, isAbortError, LLMClient } from './llm';
 import { NotebookBridge } from './notebook';
 import { ConversationStore } from './storage';
 import { TOOL_LABELS } from './tools';
@@ -66,24 +66,14 @@ function attachmentBlock(attachments: ChatAttachment[]): string {
   return `\n\n<attached_files>\n${sections.join('\n\n')}\n</attached_files>`;
 }
 
-function deriveTitle(text: string): string {
-  const compact = text.replace(/\s+/g, ' ').trim();
-  if (!compact) {
-    return '新对话';
-  }
-  return compact.length > 36 ? `${compact.slice(0, 36)}…` : compact;
-}
-
 interface SessionDelegate {
   notify: () => void;
-  getConfig: () => ServerConfig | null;
   persist: (session: ChatSession, immediate: boolean) => void;
 }
 
 interface NotebookThreads {
   path: string;
   metas: ConversationMeta[];
-  activeId: string | null;
   session: ChatSession | null;
   loading: boolean;
   error: string | null;
@@ -99,17 +89,16 @@ interface NotebookThreads {
  */
 export class ChatSession {
   readonly meta: ConversationMeta;
-  messages: ChatMessage[] = [];
-  usage: ConversationUsage = emptyUsage();
+  messages: ChatMessage[];
+  usage: ConversationUsage;
   status: ChatStatus = 'idle';
   statusText = '';
 
   private _panel: NotebookPanel;
   private _bridge: NotebookBridge;
   private _client: LLMClient;
-  private _history: LLMMessage[] = [];
+  private _history: LLMMessage[];
   private _abort: AbortController | null = null;
-  private _assistant: AssistantMessage | null = null;
   private readonly _delegate: SessionDelegate;
   private _notifyTimer: number | null = null;
   private _disposed = false;
@@ -132,20 +121,12 @@ export class ChatSession {
     this.meta = { ...meta };
     this.messages = payload?.messages ?? [];
     this._history = payload?.history ?? [];
-    this.usage = { ...emptyUsage(), ...(payload?.usage ?? {}) };
+    this.usage = { ...emptyUsage(), ...payload?.usage };
     this._connectPanelSignals();
-  }
-
-  get panel(): NotebookPanel {
-    return this._panel;
   }
 
   get isBusy(): boolean {
     return this.status !== 'idle';
-  }
-
-  get name(): string {
-    return this._panel.content.title.label || this.meta.notebookPath;
   }
 
   get generation(): GenerationSettings {
@@ -156,32 +137,10 @@ export class ChatSession {
     return this._bridge.isDisposed ? null : this._bridge.focusState();
   }
 
-  get title(): string {
-    return this.meta.title;
-  }
-
-  setGeneration(model: string, effort: string | null): boolean {
-    if (this.isBusy) {
-      return false;
-    }
+  setGeneration(model: string, effort: string | null): void {
     this.meta.model = model;
     this.meta.effort = effort;
-    this.meta.updatedAt = Date.now();
-    this._delegate.notify();
-    this._delegate.persist(this, true);
-    return true;
-  }
-
-  rename(title: string): boolean {
-    const clean = title.trim().slice(0, 80);
-    if (!clean || clean === this.meta.title) {
-      return false;
-    }
-    this.meta.title = clean;
-    this.meta.updatedAt = Date.now();
-    this._delegate.notify();
-    this._delegate.persist(this, true);
-    return true;
+    this._contentChanged(true);
   }
 
   stop(): void {
@@ -194,9 +153,7 @@ export class ChatSession {
 
   dispose(): void {
     this._disposed = true;
-    if (this._abort) {
-      this._abort.abort();
-    }
+    this._abort?.abort();
     this._disconnectPanelSignals();
     if (this._notifyTimer !== null) {
       window.clearTimeout(this._notifyTimer);
@@ -205,13 +162,11 @@ export class ChatSession {
   }
 
   snapshot(): ConversationPayload {
-    return JSON.parse(
-      JSON.stringify({
-        messages: this.messages,
-        history: this._history,
-        usage: this.usage
-      })
-    ) as ConversationPayload;
+    return structuredClone({
+      messages: this.messages,
+      history: this._history,
+      usage: this.usage
+    });
   }
 
   async send(text: string, attachments: ChatAttachment[] = []): Promise<void> {
@@ -220,15 +175,12 @@ export class ChatSession {
     if ((!trimmed && files.length === 0) || this.isBusy || this._disposed) {
       return;
     }
-    if (!this._delegate.getConfig()?.has_api_key) {
-      return;
-    }
 
     const displayText = trimmed || '请阅读我附加的文件。';
     const userText = `${displayText}${attachmentBlock(files)}`;
     if (this.messages.length === 0) {
-      this.meta.title = deriveTitle(displayText);
-      this.meta.createdAt = this.meta.createdAt || Date.now();
+      const title = displayText.replace(/\s+/g, ' ');
+      this.meta.title = title.length > 36 ? `${title.slice(0, 36)}…` : title;
     }
     const user: UserMessage = {
       role: 'user',
@@ -245,12 +197,8 @@ export class ChatSession {
       createdAt: Date.now()
     };
     this.messages.push(user, assistant);
-    this.meta.messageCount = this.messages.length;
-    this.meta.updatedAt = Date.now();
-    this._assistant = assistant;
     this._status('thinking', '正在读取当前 Notebook…');
-    this._delegate.notify();
-    this._delegate.persist(this, true);
+    this._contentChanged(true);
 
     const historyStart = this._history.length;
     const abort = new AbortController();
@@ -265,11 +213,11 @@ export class ChatSession {
         signal: abort.signal,
         generation: this.generation,
         callbacks: {
-          onTextDelta: delta => this._appendText(delta),
-          onReasoningDelta: delta => this._appendReasoning(delta),
-          onToolStart: call => this._toolStart(call),
+          onTextDelta: delta => this._append(assistant, 'text', delta),
+          onReasoningDelta: delta => this._append(assistant, 'reasoning', delta),
+          onToolStart: call => this._toolStart(assistant, call),
           onToolEnd: (call, outcome, duration) =>
-            this._toolEnd(call, outcome, duration),
+            this._toolEnd(assistant, call, outcome, duration),
           onUsage: (usage, durationMs) => this._recordUsage(usage, durationMs),
           onStatus: nextStatus => {
             if (nextStatus === 'thinking') {
@@ -284,33 +232,29 @@ export class ChatSession {
       });
 
       if (!assistant.parts.some(part => part.type === 'text' && part.text.trim())) {
-        this._appendText('已完成。');
+        assistant.parts.push({ type: 'text', text: '已完成。' });
       }
       assistant.status = 'done';
-      this.status = 'idle';
-      this.statusText = '';
     } catch (error) {
       this._history.splice(historyStart);
+      for (const part of assistant.parts) {
+        if (part.type === 'tool' && part.status === 'running') {
+          part.status = 'stopped';
+          part.summary = '已停止';
+          part.finishedAt = Date.now();
+        }
+      }
       if (isAbortError(error) || abort.signal.aborted) {
         assistant.status = 'stopped';
-        this._markRunningToolsStopped();
-        this.status = 'idle';
-        this.statusText = '';
       } else {
-        const message = describeError(error);
         assistant.status = 'error';
-        assistant.error = message;
-        this._markRunningToolsStopped();
-        this.status = 'error';
-        this.statusText = '';
+        assistant.error = describeError(error);
       }
     } finally {
       this._abort = null;
-      this._assistant = null;
-      this.meta.messageCount = this.messages.length;
-      this.meta.updatedAt = Date.now();
-      this._delegate.notify();
-      this._delegate.persist(this, true);
+      this.status = 'idle';
+      this.statusText = '';
+      this._contentChanged(true);
     }
   }
 
@@ -337,38 +281,22 @@ export class ChatSession {
     this._scheduleNotify();
   }
 
-  private _currentAssistant(): AssistantMessage {
-    if (!this._assistant) {
-      throw new Error('Assistant message missing.');
-    }
-    return this._assistant;
-  }
-
-  private _appendText(text: string): void {
-    const assistant = this._currentAssistant();
-    const last = assistant.parts[assistant.parts.length - 1];
-    if (last && last.type === 'text') {
+  private _append(
+    assistant: AssistantMessage,
+    type: 'text' | 'reasoning',
+    text: string
+  ): void {
+    const last = assistant.parts.at(-1);
+    if (last?.type === type) {
       last.text += text;
     } else {
-      assistant.parts.push({ type: 'text', text });
+      assistant.parts.push({ type, text });
     }
     this._contentChanged(false);
   }
 
-  private _appendReasoning(text: string): void {
-    const assistant = this._currentAssistant();
-    const last = assistant.parts[assistant.parts.length - 1];
-    if (last && last.type === 'reasoning') {
-      last.text += text;
-    } else {
-      assistant.parts.push({ type: 'reasoning', text });
-    }
-    this._contentChanged(false);
-  }
-
-  private _toolStart(call: FinalToolCall): void {
+  private _toolStart(assistant: AssistantMessage, call: FinalToolCall): void {
     this.usage.steps += 1;
-    const assistant = this._currentAssistant();
     const part: ToolPart = {
       type: 'tool',
       id: call.id,
@@ -392,17 +320,15 @@ export class ChatSession {
       this.usage.cachedTokens += usage.cachedTokens;
       this.usage.lastPromptTokens = usage.promptTokens;
     }
-    this.meta.updatedAt = Date.now();
-    this._delegate.notify();
-    this._delegate.persist(this, false);
+    this._contentChanged(false);
   }
 
   private _toolEnd(
+    assistant: AssistantMessage,
     call: FinalToolCall,
     outcome: ToolOutcome,
     durationMs: number
   ): void {
-    const assistant = this._currentAssistant();
     const part = assistant.parts.find(
       (item): item is ToolPart => item.type === 'tool' && item.id === call.id
     );
@@ -414,23 +340,9 @@ export class ChatSession {
     part.detail = outcome.detail;
     part.finishedAt = Date.now();
     if (durationMs > 5000) {
-      part.summary = `${part.summary ?? ''} · ${(durationMs / 1000).toFixed(1)}s`;
+      part.summary = `${part.summary} · ${(durationMs / 1000).toFixed(1)}s`;
     }
     this._contentChanged(false);
-  }
-
-  private _markRunningToolsStopped(): void {
-    const assistant = this._assistant;
-    if (!assistant) {
-      return;
-    }
-    for (const part of assistant.parts) {
-      if (part.type === 'tool' && part.status === 'running') {
-        part.status = 'stopped';
-        part.summary = '已停止';
-        part.finishedAt = Date.now();
-      }
-    }
   }
 
   private _contentChanged(immediate: boolean): void {
@@ -461,7 +373,6 @@ export class ChatController {
   private readonly _sessions = new Set<ChatSession>();
   private readonly _listeners = new Set<() => void>();
   private readonly _persistTimers = new Map<string, number>();
-  private readonly _panelPaths = new Map<NotebookPanel, string>();
   private readonly _panelCleanups = new Map<NotebookPanel, () => void>();
   private _threads: NotebookThreads | null = null;
   private _currentPanel: NotebookPanel | null = null;
@@ -493,10 +404,6 @@ export class ChatController {
     void this.refreshModels();
   }
 
-  get settings(): ServerConnection.ISettings {
-    return this._settings;
-  }
-
   subscribe(listener: () => void): () => void {
     this._listeners.add(listener);
     return () => this._listeners.delete(listener);
@@ -516,12 +423,6 @@ export class ChatController {
       config: this._config,
       configError: this._configError,
       configLoading: this._configLoading,
-      canSend:
-        !!session &&
-        !threads?.loading &&
-        !this._configLoading &&
-        !!this._config?.has_api_key &&
-        session.status === 'idle',
       focus: session?.focus ?? null,
       conversations,
       activeConversationId: session?.meta.id ?? null,
@@ -566,11 +467,8 @@ export class ChatController {
       await this._flushSession(session);
       this._disposeSession(session);
     }
-    const draft = this._createSession(this._currentPanel, this._newMeta(threads.path));
-    threads.session = draft;
-    threads.activeId = draft.meta.id;
+    this._createDraft(threads);
     threads.error = null;
-    this._store.setActiveId(threads.path, draft.meta.id);
     this._notify();
   }
 
@@ -579,7 +477,7 @@ export class ChatController {
     if (!threads || !this._currentPanel || threads.loading) {
       return;
     }
-    if (threads.activeId === id) {
+    if (threads.session?.meta.id === id) {
       return;
     }
     if (threads.session?.isBusy) {
@@ -604,7 +502,6 @@ export class ChatController {
         this._currentPanel,
         this._newMeta(threads.path)
       );
-      threads.activeId = threads.session.meta.id;
       this._notify();
       return;
     }
@@ -614,7 +511,6 @@ export class ChatController {
       loaded.payload
     );
     threads.session = session;
-    threads.activeId = id;
     threads.loading = false;
     threads.error = null;
     this._upsertMeta(threads, session.meta);
@@ -632,7 +528,7 @@ export class ChatController {
     }
     await this._store.delete(id);
     threads.metas = threads.metas.filter(meta => meta.id !== id);
-    if (threads.activeId !== id) {
+    if (threads.session?.meta.id !== id) {
       this._notify();
       return;
     }
@@ -646,7 +542,6 @@ export class ChatController {
           loaded.meta,
           loaded.payload
         );
-        threads.activeId = next.id;
         this._store.setActiveId(threads.path, next.id);
       } else {
         this._createDraft(threads);
@@ -663,9 +558,16 @@ export class ChatController {
     if (!threads) {
       return;
     }
+    const clean = title.trim().slice(0, 80);
+    if (!clean) {
+      return;
+    }
     if (session?.meta.id === id) {
-      if (session.rename(title)) {
+      if (session.meta.title !== clean) {
+        session.meta.title = clean;
+        session.meta.updatedAt = Date.now();
         this._upsertMeta(threads, session.meta);
+        this._schedulePersist(session, true);
         this._notify();
       }
       return;
@@ -674,38 +576,29 @@ export class ChatController {
     if (!loaded || !threads.metas.some(meta => meta.id === id)) {
       return;
     }
-    const meta = {
-      ...loaded.meta,
-      title: title.trim().slice(0, 80),
-      updatedAt: Date.now()
-    };
-    if (!meta.title) {
-      return;
-    }
+    const meta = { ...loaded.meta, title: clean, updatedAt: Date.now() };
     await this._store.save(meta, loaded.payload);
     this._upsertMeta(threads, meta);
     this._notify();
   }
 
-  async setModel(modelId: string): Promise<void> {
+  setModel(modelId: string): void {
     const session = this._threads?.session;
     if (!session || session.isBusy) {
       return;
     }
-    const info = this._catalog?.models.find(model => model.id === modelId);
+    const info = this._modelInfo(modelId);
     const effort =
       info?.supports_effort &&
       session.meta.effort &&
       info.effort_levels.includes(session.meta.effort)
         ? session.meta.effort
         : (info?.default_effort ?? null);
-    if (session.setGeneration(modelId, effort)) {
-      this._lastGeneration = { model: modelId, effort };
-      this._notify();
-    }
+    session.setGeneration(modelId, effort);
+    this._lastGeneration = session.generation;
   }
 
-  async setEffort(effort: string): Promise<void> {
+  setEffort(effort: string): void {
     const session = this._threads?.session;
     if (!session || session.isBusy) {
       return;
@@ -714,10 +607,8 @@ export class ChatController {
     if (!info?.effort_levels.includes(effort)) {
       return;
     }
-    if (session.setGeneration(session.meta.model, effort)) {
-      this._lastGeneration = { model: session.meta.model, effort };
-      this._notify();
-    }
+    session.setGeneration(session.meta.model, effort);
+    this._lastGeneration = session.generation;
   }
 
   async refreshConfig(): Promise<void> {
@@ -804,7 +695,6 @@ export class ChatController {
       cleanup();
     }
     this._panelCleanups.clear();
-    this._panelPaths.clear();
     for (const timer of this._persistTimers.values()) {
       window.clearTimeout(timer);
     }
@@ -839,7 +729,6 @@ export class ChatController {
     this._threads = {
       path,
       metas: [],
-      activeId: null,
       session: null,
       loading: true,
       error: null
@@ -857,33 +746,22 @@ export class ChatController {
     if (this._panelCleanups.has(panel)) {
       return;
     }
-    this._panelPaths.set(panel, notebookKey(panel));
+    let path = notebookKey(panel);
     const onPathChanged = (): void => {
-      const oldPath = this._panelPaths.get(panel);
-      const newPath = notebookKey(panel);
-      if (!oldPath || oldPath === newPath) {
-        this._panelPaths.set(panel, newPath);
-        return;
+      const oldPath = path;
+      path = notebookKey(panel);
+      if (path !== oldPath) {
+        void this._handleNotebookPathChanged(panel, oldPath, path);
       }
-      this._panelPaths.set(panel, newPath);
-      void this._handleNotebookPathChanged(panel, oldPath, newPath);
     };
-    const onDisposed = (): void => this._unwatchPanel(panel);
-    panel.context.pathChanged.connect(onPathChanged);
-    panel.disposed.connect(onDisposed);
-    this._panelCleanups.set(panel, () => {
+    const cleanup = (): void => {
       panel.context.pathChanged.disconnect(onPathChanged);
-      panel.disposed.disconnect(onDisposed);
-    });
-  }
-
-  private _unwatchPanel(panel: NotebookPanel): void {
-    const cleanup = this._panelCleanups.get(panel);
-    if (cleanup) {
-      cleanup();
+      panel.disposed.disconnect(cleanup);
       this._panelCleanups.delete(panel);
-    }
-    this._panelPaths.delete(panel);
+    };
+    panel.context.pathChanged.connect(onPathChanged);
+    panel.disposed.connect(cleanup);
+    this._panelCleanups.set(panel, cleanup);
   }
 
   private async _handleNotebookPathChanged(
@@ -898,7 +776,7 @@ export class ChatController {
 
     // Update the live session before the async store migration so a pending
     // debounced save cannot write the old path back after the move.
-    if (affectsCurrent && threads) {
+    if (affectsCurrent) {
       threads.path = newPath;
       if (threads.session) {
         threads.session.meta.notebookPath = newPath;
@@ -918,11 +796,11 @@ export class ChatController {
     }
     this._store.setActiveId(
       newPath,
-      savedActive ?? (affectsCurrent ? (threads?.activeId ?? null) : null)
+      savedActive ?? (affectsCurrent ? (threads.session?.meta.id ?? null) : null)
     );
     this._store.setActiveId(oldPath, null);
 
-    if (affectsCurrent && threads) {
+    if (affectsCurrent) {
       if (threads.loading) {
         // A load against the old path may still be in flight. Invalidate it
         // and restore the list from the migrated records.
@@ -943,7 +821,6 @@ export class ChatController {
       this._newMeta(threads.path)
     );
     threads.session = session;
-    threads.activeId = session.meta.id;
     threads.loading = false;
     this._store.setActiveId(threads.path, session.meta.id);
   }
@@ -959,9 +836,6 @@ export class ChatController {
         return;
       }
       const threads = this._threads;
-      if (!threads) {
-        return;
-      }
       threads.metas = metas;
       const savedActive = this._store.activeId(path);
       const activeId =
@@ -986,7 +860,6 @@ export class ChatController {
         session = this._createSession(panel, this._newMeta(path));
       }
       threads.session = session;
-      threads.activeId = session.meta.id;
       threads.loading = false;
       threads.error = null;
       this._upsertMeta(threads, session.meta);
@@ -1005,7 +878,6 @@ export class ChatController {
       threads.error = error instanceof Error ? error.message : '对话历史加载失败。';
       const recovered = this._createSession(panel, this._newMeta(path));
       threads.session = recovered;
-      threads.activeId = recovered.meta.id;
       this._notify();
     }
   }
@@ -1020,7 +892,6 @@ export class ChatController {
       this._settings,
       {
         notify: () => this._notify(),
-        getConfig: () => this._config,
         persist: (target, immediate) => this._schedulePersist(target, immediate)
       },
       meta,
@@ -1039,7 +910,7 @@ export class ChatController {
   }
 
   private _newMeta(path: string): ConversationMeta {
-    const generation = this._lastGeneration ?? this._defaultGeneration();
+    const generation = this._defaultGeneration();
     const now = Date.now();
     return {
       id: `thread-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1094,8 +965,6 @@ export class ChatController {
     if (session.messages.length === 0) {
       return;
     }
-    session.meta.updatedAt = Date.now();
-    session.meta.messageCount = session.messages.length;
     const id = session.meta.id;
     const existing = this._persistTimers.get(id);
     if (existing !== undefined) {
@@ -1115,9 +984,6 @@ export class ChatController {
   }
 
   private async _persistNow(session: ChatSession): Promise<void> {
-    if (session.messages.length === 0) {
-      return;
-    }
     const meta: ConversationMeta = { ...session.meta };
     const payload = session.snapshot();
     try {
@@ -1133,8 +999,8 @@ export class ChatController {
     }
   }
 
-  private async _flushSession(session: ChatSession | null): Promise<void> {
-    if (!session || session.messages.length === 0) {
+  private async _flushSession(session: ChatSession): Promise<void> {
+    if (session.messages.length === 0) {
       return;
     }
     const timer = this._persistTimers.get(session.meta.id);
@@ -1190,13 +1056,6 @@ export class ChatController {
   }
 }
 
-function isAbortError(error: unknown): boolean {
-  return (
-    (error instanceof DOMException && error.name === 'AbortError') ||
-    (error instanceof Error && error.name === 'AbortError')
-  );
-}
-
 function describeError(error: unknown): string {
   if (error instanceof ChatRequestError) {
     if (error.status === 401 || error.status === 403) {
@@ -1205,9 +1064,6 @@ function describeError(error: unknown): string {
     if (error.status === 503) {
       return `${error.message}${error.hint ? ` ${error.hint}` : ''}`;
     }
-    return error.message;
-  }
-  if (error instanceof AgentError) {
     return error.message;
   }
   if (error instanceof TypeError && /fetch/i.test(error.message)) {

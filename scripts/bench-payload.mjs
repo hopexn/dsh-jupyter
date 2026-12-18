@@ -9,7 +9,7 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -27,16 +27,11 @@ const execute = async () => ({
   outputs: [0, 1, 2, 3].map(() => ({ kind: 'result', data: { 'image/png': figure } })),
 })
 
-/** The store the "asset store" row writes into; assigned before the run that uses it. */
-let store
-
-for (const [label, asset] of [
-  ['inline data URLs', undefined],
-  ['asset store', (mime, base64) => store.put(mime, base64)],
-]) {
+for (const useStore of [false, true]) {
   const directory = mkdtempSync(path.join(tmpdir(), 'dsh-bench-notebooks-'))
-  store = new AssetStore({ directory: path.join(directory, 'assets') })
-  const notebooks = new Notebooks({ directory, execute, asset })
+  const store = useStore ? new AssetStore({ directory: path.join(directory, 'assets') }) : null
+  const label = store ? 'asset store' : 'inline data URLs'
+  const notebooks = new Notebooks({ directory, execute, asset: store?.put.bind(store) })
   const cell = (await notebooks.view('bench')).cells[0]
   await notebooks.command('bench', { action: 'runCell', id: cell.id, source: 'plot' })
   await notebooks.idle('bench')
@@ -44,7 +39,7 @@ for (const [label, asset] of [
   const bytes = Buffer.byteLength(JSON.stringify(view))
   console.log(`${label.padEnd(18)} view = ${(bytes / 1024).toFixed(0)} KiB`)
   notebooks.dispose()
+  rmSync(directory, { recursive: true })
 }
 
 console.log(`(each figure is ${(figure.length / 1024).toFixed(0)} KiB of base64, four per cell)`)
-process.exit(0)

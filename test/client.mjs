@@ -230,7 +230,7 @@ function installFetch(view) {
   globalThis.fetch = async (url, options = {}) => {
     const command = options.body === undefined ? null : JSON.parse(options.body)
     calls.push({ url: String(url), command })
-    return { status: 200, json: async () => ({ ...view, revision: (view.revision ?? 0) + (calls.length) }) }
+    return { status: 200, json: async () => ({ ...view, ...(command && String(url).endsWith('/tasks') ? { ok: true } : {}), revision: (view.revision ?? 0) + (calls.length) }) }
   }
   return { calls, restore: () => { delete globalThis.fetch } }
 }
@@ -301,7 +301,7 @@ await check('it registers both dictionaries with every key the UI asks for', () 
   const chinese = page.registered.locales[0].dicts.zh
   const keys = ['title', 'cellCount', 'cellSingle', 'open', 'openLabel', 'addCell', 'run', 'runHint', 'remove', 'up', 'down', 'done', 'restart', 'interrupt', 'clearOutputs', 'loading', 'retry', 'noKernel', 'running', 'placeholder', 'notesTitle', 'discardNotes', 'agent', 'agentCell', 'runAll', 'runAllHint', 'stopRunAll', 'stopRunAllHint', 'exportIpynb', 'exportHint', 'importIpynb', 'importHint', 'importBad', 'insertBelow', 'showMore', 'showLess', 'dismiss', 'cellLabel', 'outputLabel', 'toCode', 'toMarkdown', 'editorHint', 'changed', 'changedByAgent', 'keepChange', 'undoChange',
     // Several servers in one session: the picker, the connection list, and the form.
-    'serverPicker', 'serverNotConnected', 'connectServer', 'connectServerHint', 'connectionsTitle', 'noServers', 'forgetServer', 'forgetServerHint', 'serverName', 'serverNamePlaceholder', 'serverUrl', 'urlPlaceholder', 'authModeLabel', 'authToken', 'authPassword', 'authCookie', 'authNone', 'tokenPlaceholder', 'passwordPlaceholder', 'connect', 'save', 'cancel', 'close', 'nameFallback', 'editServer', 'editServerHint', 'editing', 'keepCurrent']
+    'serverPicker', 'serverNotConnected', 'manageServers', 'addServer', 'confirmForget', 'connectionsTitle', 'noServers', 'forgetServer', 'forgetServerHint', 'serverName', 'serverNamePlaceholder', 'serverUrl', 'urlPlaceholder', 'authModeLabel', 'authToken', 'authPassword', 'authCookie', 'authNone', 'tokenPlaceholder', 'passwordPlaceholder', 'connect', 'save', 'cancel', 'close', 'editServer', 'editServerHint', 'editing', 'keepCurrent']
   for (const key of keys) {
     assert.equal(typeof english[key], 'string', `missing translation "${key}"`)
     // A control with no Chinese label is an English control on a Chinese page.
@@ -482,10 +482,8 @@ await check('Shift+Enter in the editor runs the cell and suppresses the newline'
   const node = findComponent(notebook({ sessionId: 's1', t: (key) => key }), (props) => props.cell?.id === 'c1')
   let ran = null
   const editing = node.type({ ...node.props, editing: 'c1', draft: 'print(3)', onRun: (id, source) => { ran = { id, source } } })
-  let prevented = false
-  findAll(editing, 'textarea')[0].props.onKeyDown({ key: 'Enter', shiftKey: true, preventDefault: () => { prevented = true } })
+  assert.deepEqual(press(findAll(editing, 'textarea')[0], 'Enter', { shiftKey: true }), ['Enter'])
   assert.deepEqual(ran, { id: 'c1', source: 'print(3)' })
-  assert.equal(prevented, true)
 })
 await check('Escape leaves edit mode without running', () => {
   const notebook = page.component('sidebar.right.pane.tab')
@@ -496,7 +494,7 @@ await check('Escape leaves edit mode without running', () => {
   const node = findComponent(notebook({ sessionId: 's1', t: (key) => key }), (props) => props.cell?.id === 'c1')
   let cancelled = false
   const editing = node.type({ ...node.props, editing: 'c1', onCancel: () => { cancelled = true } })
-  findAll(editing, 'textarea')[0].props.onKeyDown({ key: 'Escape', preventDefault: () => {} })
+  assert.deepEqual(press(findAll(editing, 'textarea')[0], 'Escape'), ['Escape'])
   assert.equal(cancelled, true)
 })
 await check('move buttons are disabled at the ends of the notebook', () => {
@@ -610,7 +608,8 @@ await check('an image that fails to paint is fetched through the host channel', 
       replaceWith() { throw new Error('the retry succeeded, so nothing should be replaced') },
     }
     img.props.onError({ currentTarget: target })
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    img.props.onError({ currentTarget: target })
+    await tick()
     assert.deepEqual(calls, ['api/jupyterlab/asset?name=abc.png'],
       'the fallback must use the same document-relative host route the panel already uses')
     assert.match(target.src, /^data:image\/png;base64,/, 'the bytes must be embedded as a data URL')
@@ -635,8 +634,7 @@ await check('an image that cannot be fetched says so instead of staying broken',
       replaceWith(node) { replaced = node },
     }
     img.props.onError({ currentTarget: target })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await tick()
     assert.ok(replaced !== undefined, 'a failed image must be replaced by a status line')
     assert.match(replaced.textContent, /HTTP 404/)
   } finally {
@@ -1100,12 +1098,13 @@ await check('a draft record from before several notebooks existed still opens', 
 console.log('\nseveral notebooks')
 
 /** Render the panel on a view that is already on screen, the way a reloaded page would be. */
+const panelProps = { sessionId: 's1', t: (key) => key }
 function primedTree(extra = {}) {
   const view = viewOf([cellOf()], { revision: 99, ...extra })
   page.React.reset()
   page.slots.length = 0
   page.slots[0] = view
-  return page.component('sidebar.right.pane.tab')({ sessionId: 's1', t: (key) => key })
+  return rerender()
 }
 
 await check('toolbar icons have accessible names and the status bar counts cells', () => {
@@ -1113,7 +1112,7 @@ await check('toolbar icons have accessible names and the status bar counts cells
   try {
     const tree = primedTree()
     const controls = [...findAll(tree, 'button'), ...findAll(tree, 'a')]
-    for (const name of ['exportIpynb', 'importIpynb', 'interrupt', 'restart', 'clearEvery', 'connectServerHint']) {
+    for (const name of ['exportIpynb', 'importIpynb', 'interrupt', 'restart', 'clearEvery', 'manageServers']) {
       const control = controls.find(node => node.props['aria-label'] === name)
       assert.ok(control?.props.title, name)
       assert.equal(findAll(control, 'svg')[0].props['aria-hidden'], 'true')
@@ -1250,7 +1249,7 @@ function serverFields(servers, options = {}) {
 }
 
 /** The panel props every server test drives. */
-const panelProps = { sessionId: 's1', t: (key) => key }
+
 
 await check('an older host cannot silently run stale saved code', () => {
   const fake = installFetch(viewOf([cellOf()]))
@@ -1350,7 +1349,7 @@ await check('a renamed page keeps drafts under its stable identifier', () => {
 /** Render the panel again without discarding the hook state a click just wrote. */
 function rerender() {
   page.React.reset()
-  return page.component('sidebar.right.pane.tab')(panelProps)
+  return page.component('sidebar.right.pane.tab')({ ...panelProps, ...page.registered.slots.find(slot => slot.spec.name === 'sidebar.right.pane.tab').spec.inject('s1') })
 }
 
 /** The connections panel, when it is open. */
@@ -1369,12 +1368,33 @@ function fieldOf(form, label) {
     && node.props?.['aria-label'] === label)
 }
 
-/** Open the connection panel by pressing the header button, the way a user does. */
+// Render the main slot and its editor separately, as the fake React has a single hook array.
+let renderEditor
 function openConnections(tree) {
-  const toggle = byText(tree, 'connectServer')
-  assert.ok(toggle !== undefined, 'the header must offer a way into the connection list')
-  toggle.props.onClick()
-  return rerender()
+  const main = page.registered.slots.find(slot => slot.spec.name === 'main')
+  const panels = []
+  page.ctx.get = name => name === 'layout' ? { selectPanel: id => panels.push(id) } : undefined
+  assert.equal(connectionsOf(tree), undefined)
+  const buttons = findAll(tree, 'button').filter(node => node.props.title === 'manageServers')
+  assert.equal(buttons.length, 1)
+  assert.equal(findAll(tree, 'button').some(node => ['editServerHint', 'forgetServerHint'].includes(node.props.title)), false)
+  buttons[0].props.onClick()
+  assert.deepEqual(panels, [main.spec.key])
+  page.slots.length = 0
+  page.React.reset()
+  const props = main.spec.inject()
+  const manager = main.Component({ t: key => key, ...props })
+  for (const dispose of page.React.effects) dispose?.()
+  const editor = flatten(manager).find(node => node.props?.target === props.edits.getSnapshot())
+  page.slots.length = 0
+  renderEditor = () => {
+    if (!props.edits.getSnapshot()) return null
+    page.React.reset()
+    const result = editor.type(editor.props)
+    for (const dispose of page.React.effects) dispose?.()
+    return result
+  }
+  return renderEditor()
 }
 
 await check('the server picker lists the connections and marks the page\'s server', () => {
@@ -1434,13 +1454,12 @@ await check('a stored connection can be edited: identity fixed, blank credential
   const fields = serverFields([local, remote], { server: remote.key })
   const fetchState = installFetch(viewOf([cellOf()], { revision: 121, ...fields }))
   try {
-    let tree = openConnections(primedTree(fields))
-    const edit = flatten(connectionsOf(tree)).find((node) => node.type === 'button'
-      && node.props?.title === 'editServerHint'
-      && String(node.props?.['aria-label']).includes('KML'))
-    assert.ok(edit !== undefined, 'each connection needs an edit control')
+    const sidebar = primedTree(fields)
+    await tick()
+    const list = openConnections(sidebar)
+    const edit = findAll(list, 'button').find(node => node.props['aria-label'] === 'editServer: KML')
     edit.props.onClick()
-    tree = rerender()
+    const tree = renderEditor()
     let form = formOf(tree)
     assert.equal(fieldOf(form, 'serverName').props.value, 'KML')
     assert.equal(fieldOf(form, 'serverUrl').props.value, 'https://kml.example/lab')
@@ -1453,9 +1472,16 @@ await check('a stored connection can be edited: identity fixed, blank credential
     assert.equal(textOf(submit), 'save', 'saving an edit is not creating a connection')
     assert.equal(submit.props.disabled, false, 'a blank credential means keep the stored one')
     fieldOf(form, 'serverName').props.onChange({ target: { value: 'KML prod' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     fieldOf(form, 'proxyCookie').props.onChange({ target: { value: 'accessproxy_session=fresh' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
+    const original = globalThis.fetch
+    globalThis.fetch = async () => { throw new Error('verification failed') }
+    await form.props.onSubmit({ preventDefault() {} })
+    globalThis.fetch = original
+    assert.match(textOf(renderEditor()), /verification failed/)
+    form = formOf(renderEditor())
+    assert.equal(fieldOf(form, 'serverName').props.value, 'KML prod')
     await form.props.onSubmit({ preventDefault() {} })
     const posts = fetchState.calls.filter((call) => call.command?.action === 'connectServer')
     assert.equal(posts.length, 1)
@@ -1464,10 +1490,9 @@ await check('a stored connection can be edited: identity fixed, blank credential
       url: 'https://kml.example/lab',
       name: 'KML prod',
       cookie: 'accessproxy_session=fresh',
-      sessionId: 's1',
     })
     assert.equal('password' in posts[0].command, false, 'a blank field must not clear the stored password')
-    assert.equal(connectionsOf(rerender()), undefined, 'a successful edit closes the panel')
+    assert.equal(renderEditor(), null)
   } finally {
     fetchState.restore()
   }
@@ -1482,7 +1507,7 @@ await check('with no server configured the picker is disabled and says so', () =
     assert.equal(picker.props.disabled, true, 'nothing to choose yet')
     assert.equal(picker.props.value, '')
     assert.deepEqual(picker.props.children.map(textOf), ['serverNotConnected'])
-    assert.equal(textOf(byText(tree, 'connectServer')), 'connectServer', 'the way in is still offered')
+    assert.ok(formOf(openConnections(tree)), 'the manager can add the first server')
   } finally {
     fetchState.restore()
   }
@@ -1517,28 +1542,31 @@ await check('a page bound to a forgotten server says so, and Run still asks the 
 await check('the connection panel lists what is connected and forgets on request', async () => {
   const local = serverOf({ key: 'http://127.0.0.1:9002', authMode: 'token' })
   const remote = serverOf({ key: 'http://aimax395.local:9003', authMode: 'password' })
-  const fields = serverFields([local, remote])
+  const proxy = serverOf({ key: 'https://proxy.example', authMode: 'cookie' })
+  const fields = serverFields([local, remote, proxy])
   const fetchState = installFetch(viewOf([cellOf()], { revision: 114, ...fields }))
   try {
     const first = primedTree(fields)
     assert.equal(connectionsOf(first), undefined, 'the panel starts closed: the header stays a header')
-    assert.equal(byText(first, 'connectServer').props['aria-expanded'], 'false')
     const opened = openConnections(first)
     const panel = connectionsOf(opened)
     assert.ok(panel !== undefined, 'pressing Connect… must reveal the connection list')
+    assert.equal(findAll(panel, 'button').filter(node => node.props.title === 'editServerHint').length, 3)
     assert.equal(panel.props.role, 'region')
     assert.equal(panel.props['aria-label'], 'connectionsTitle')
     assert.match(textOf(panel), /127\.0\.0\.1:9002/)
     assert.match(textOf(panel), /aimax395\.local:9003/)
-    assert.match(textOf(panel), /authToken/, 'the auth mode is shown per connection')
-    assert.match(textOf(panel), /authPassword/)
+    const chips = flatten(panel).filter(node => node.props?.className === 'dshj-auth-chip')
+    assert.deepEqual(chips.map(textOf), ['authToken', 'authPassword', 'authCookie'])
     const forgets = flatten(panel).filter((node) => node.type === 'button' && textOf(node) === 'forgetServer')
-    assert.equal(forgets.length, 2, 'one Forget per connection')
+    assert.equal(forgets.length, 3, 'one Forget per connection')
     assert.equal(forgets[1].props['aria-label'], 'forgetServer: aimax395.local:9003')
-    await forgets[1].props.onClick()
+    forgets[1].props.onClick()
+    assert.equal(fetchState.calls.some(call => call.command), false)
+    await byText(renderEditor(), 'confirmForget').props.onClick()
     await tick()
     const sent = fetchState.calls.map((call) => call.command).filter((command) => command !== null)
-    assert.deepEqual(sent, [{ action: 'forgetServer', server: remote.key, sessionId: 's1' }])
+    assert.deepEqual(sent, [{ action: 'forgetServer', server: remote.key, confirm: true }])
   } finally {
     fetchState.restore()
   }
@@ -1557,11 +1585,11 @@ await check('the connect form posts a token, then closes', async () => {
     // Password is the default; a token is one mode switch away.
     const mode = flatten(form).find((node) => node.type === 'select' && node.props?.['aria-label'] === 'authModeLabel')
     mode.props.onChange({ target: { value: 'token' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     fieldOf(form, 'serverUrl').props.onChange({ target: { value: 'http://localhost:9003' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     fieldOf(form, 'authToken').props.onChange({ target: { value: 'sekret-token' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     await form.props.onSubmit({ preventDefault() {} })
     const posts = fetchState.calls.filter((call) => call.command?.action === 'connectServer')
     assert.equal(posts.length, 1)
@@ -1569,12 +1597,11 @@ await check('the connect form posts a token, then closes', async () => {
       action: 'connectServer',
       url: 'http://localhost:9003',
       token: 'sekret-token',
-      sessionId: 's1',
     })
     // The credential travels in the body and nowhere else.
-    assert.equal(posts[0].url, 'api/jupyterlab/notebook')
+    assert.equal(posts[0].url, 'api/jupyterlab/tasks')
     assert.doesNotMatch(posts[0].url, /sekret-token/)
-    assert.equal(connectionsOf(rerender()), undefined, 'a successful connection closes the panel')
+    assert.equal(connectionsOf(renderEditor()), undefined, 'a successful connection closes the panel')
   } finally {
     fetchState.restore()
   }
@@ -1592,11 +1619,11 @@ await check('password is the default, there is no username, and a name is sent a
     assert.equal(fieldOf(form, 'authToken'), undefined, 'a password connection shows no token field')
     assert.equal(fieldOf(form, 'username'), undefined, 'Jupyter ignores the username: do not ask for it')
     fieldOf(form, 'serverName').props.onChange({ target: { value: 'GPU box' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     fieldOf(form, 'serverUrl').props.onChange({ target: { value: 'http://localhost:9004' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     fieldOf(form, 'authPassword').props.onChange({ target: { value: 'pw-secret' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     await form.props.onSubmit({ preventDefault() {} })
     const posts = fetchState.calls.filter((call) => call.command?.action === 'connectServer')
     assert.equal(posts.length, 1)
@@ -1605,7 +1632,6 @@ await check('password is the default, there is no username, and a name is sent a
       url: 'http://localhost:9004',
       name: 'GPU box',
       password: 'pw-secret',
-      sessionId: 's1',
     })
     assert.equal('token' in posts[0].command, false, 'password mode must not send a token field')
     assert.equal('username' in posts[0].command, false, 'the form has no username to send')
@@ -1629,13 +1655,15 @@ await check('a failed connection keeps the form open and shows the host\'s error
     return { status: 200, json: async () => ({ ...view, revision: view.revision + calls.length }) }
   }
   try {
-    let tree = openConnections(primedTree(fields))
+    const sidebar = primedTree(fields)
+    await tick()
+    let tree = openConnections(sidebar)
     fieldOf(formOf(tree), 'serverUrl').props.onChange({ target: { value: 'http://bad.local:9005' } })
-    tree = rerender()
+    tree = renderEditor()
     fieldOf(formOf(tree), 'authPassword').props.onChange({ target: { value: 'wrong-password' } })
-    tree = rerender()
+    tree = renderEditor()
     await formOf(tree).props.onSubmit({ preventDefault() {} })
-    tree = rerender()
+    tree = renderEditor()
     const panel = connectionsOf(tree)
     assert.ok(panel !== undefined, 'a rejected connection must not close the panel')
     const banner = flatten(tree).find((node) => String(node.props?.className ?? '').includes('dshj-err'))
@@ -1657,14 +1685,14 @@ await check('a proxy cookie rides along with the token and is never stored', asy
   try {
     let tree = openConnections(primedTree(fields))
     fieldOf(formOf(tree), 'serverUrl').props.onChange({ target: { value: 'https://proxied.corp.example/lab' } })
-    tree = rerender()
+    tree = renderEditor()
     fieldOf(formOf(tree), 'authPassword').props.onChange({ target: { value: 'jupyter-password' } })
-    tree = rerender()
+    tree = renderEditor()
     // A proxied deployment needs the browser's SSO cookie *and* Jupyter's own credential.
     fieldOf(formOf(tree), 'proxyCookie').props.onChange({
       target: { value: 'accessproxy_session=abc123; apdid=device-1' },
     })
-    tree = rerender()
+    tree = renderEditor()
     await formOf(tree).props.onSubmit({ preventDefault() {} })
     const posts = fetchState.calls.filter((call) => call.command?.action === 'connectServer')
     assert.equal(posts.length, 1)
@@ -1673,7 +1701,6 @@ await check('a proxy cookie rides along with the token and is never stored', asy
       url: 'https://proxied.corp.example/lab',
       password: 'jupyter-password',
       cookie: 'accessproxy_session=abc123; apdid=device-1',
-      sessionId: 's1',
     })
     // The cookie is a credential: it travels only in the body, never in the URL or the tab store.
     assert.doesNotMatch(posts[0].url, /accessproxy_session/)
@@ -1693,16 +1720,16 @@ await check('cookie-only mode asks for the cookie and nothing else', async () =>
     let tree = openConnections(primedTree(fields))
     const mode = flatten(formOf(tree)).find((node) => node.type === 'select' && node.props?.['aria-label'] === 'authModeLabel')
     mode.props.onChange({ target: { value: 'cookie' } })
-    tree = rerender()
+    tree = renderEditor()
     let form = formOf(tree)
     assert.equal(fieldOf(form, 'authToken'), undefined, 'cookie-only mode has no token field')
     assert.equal(fieldOf(form, 'authPassword'), undefined, 'cookie-only mode has no password field')
     fieldOf(form, 'serverUrl').props.onChange({ target: { value: 'https://proxied.corp.example/lab' } })
-    form = formOf(rerender())
+    form = formOf(renderEditor())
     const submit = flatten(form).find((node) => node.type === 'button' && node.props.type === 'submit')
     assert.equal(submit.props.disabled, true, 'a cookie-only connection needs the cookie')
-    fieldOf(formOf(rerender()), 'proxyCookie').props.onChange({ target: { value: 'accessproxy_session=only' } })
-    form = formOf(rerender())
+    fieldOf(formOf(renderEditor()), 'proxyCookie').props.onChange({ target: { value: 'accessproxy_session=only' } })
+    form = formOf(renderEditor())
     await form.props.onSubmit({ preventDefault() {} })
     const posts = fetchState.calls.filter((call) => call.command?.action === 'connectServer')
     assert.equal(posts.length, 1)
@@ -1710,7 +1737,6 @@ await check('cookie-only mode asks for the cookie and nothing else', async () =>
       action: 'connectServer',
       url: 'https://proxied.corp.example/lab',
       cookie: 'accessproxy_session=only',
-      sessionId: 's1',
     })
   } finally {
     fetchState.restore()
@@ -1725,7 +1751,7 @@ await check('a credential typed into the form is never written to the tab', () =
   try {
     const tree = openConnections(primedTree(fields))
     fieldOf(formOf(tree), 'authPassword').props.onChange({ target: { value: 'sk-live-secret-123' } })
-    rerender()
+    renderEditor()
     const stored = [...storage.map.keys(), ...storage.map.values()].join('\n')
     assert.doesNotMatch(stored, /sk-live-secret-123/, 'a token must never reach sessionStorage')
     assert.equal(fetchState.calls.every((call) => call.command === null), true,
@@ -1744,13 +1770,13 @@ await check('closing the connection panel clears the credential field', () => {
   try {
     let tree = openConnections(primedTree(fields))
     fieldOf(formOf(tree), 'authPassword').props.onChange({ target: { value: 'sk-live-secret-456' } })
-    tree = rerender()
+    tree = renderEditor()
     const close = flatten(connectionsOf(tree)).find((node) => node.type === 'button' && node.props?.title === 'close')
     assert.ok(close !== undefined, 'the panel needs a close control of its own')
     close.props.onClick()
-    tree = rerender()
+    tree = renderEditor()
     assert.equal(connectionsOf(tree), undefined, 'closing hides the panel')
-    const reopened = openConnections(tree)
+    const reopened = openConnections(primedTree(fields))
     assert.equal(fieldOf(formOf(reopened), 'authPassword').props.value, '',
       'reopening must not resurrect a credential the user already dismissed')
     assert.equal([...storage.map.values()].join('\n').includes('sk-live-secret-456'), false)

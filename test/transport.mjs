@@ -19,10 +19,12 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import dns from 'node:dns'
+import { getEventListeners } from 'node:events'
 import http from 'node:http'
 
 import { clearDnsCache, createLookup, dnsCacheEntries, resolveHost } from '../lib/dns-cache.js'
 import { httpRequest } from '../lib/transport.js'
+import { KernelConnection } from '../lib/kernel.js'
 import { KernelSocket } from '../lib/websocket.js'
 import { JupyterError, JupyterServerClient } from '../lib/server.js'
 
@@ -293,6 +295,42 @@ await check('a text frame round trips', async () => {
     assert.equal(await message, '{"msg_type":"execute_request"}')
     socket.close()
   } finally {
+    server.close()
+  }
+})
+
+await check('continuation frames deliver one complete UTF-8 message', async () => {
+  const { server, port } = await startEchoSocket()
+  let peer
+  server.once('upgrade', (_, socket) => { peer = socket })
+  const socket = new KernelSocket(`ws://127.0.0.1:${port}/api/kernels/x/channels`)
+  try {
+    await opened(socket)
+    const message = nextMessage(socket)
+    const bytes = Buffer.from('输出')
+    // Split inside a multibyte character.
+    peer.write(Buffer.from([0x01, 2, ...bytes.subarray(0, 2), 0x80, 4, ...bytes.subarray(2)]))
+    assert.equal(await message, '输出')
+  } finally {
+    socket.close()
+    server.close()
+  }
+})
+
+await check('a disconnected execution releases its abort listener', async () => {
+  const { server, port } = await startEchoSocket()
+  server.once('upgrade', (_, socket) => socket.once('data', () => socket.end()))
+  const kernel = new KernelConnection({
+    server: new JupyterServerClient({ url: `http://127.0.0.1:${port}`, token: 'test' }),
+    kernelId: 'offline',
+  })
+  try {
+    const { signal } = new AbortController()
+    const result = await kernel.execute('print(1)', { signal, timeoutMs: 2000 })
+    assert.equal(result.status, 'disconnected')
+    assert.deepEqual(getEventListeners(signal, 'abort'), [])
+  } finally {
+    kernel.close()
     server.close()
   }
 })

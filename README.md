@@ -27,15 +27,17 @@ restart. After that, a page refresh picks up panel changes.
 **1. Ask the agent.** Say "connect to `http://jupyter.example.com:9002/lab` with token XYZ" and it
 calls `jupyter_connect`. Runtime-added connections are remembered across restarts.
 
-**2. Use the panel.** Click the sliders icon beside the server picker to open the connection form.
+**2. Use Jupyter Manager.** Open **Jupyter Manager** from the left sidebar and choose **Manage servers**.
+The sliders icon beside the notebook server picker takes you there directly. Fill in **Add server** and click **Connect**.
 
 - **Name** (optional) — what the picker shows instead of the address;
 - **Server address** — the JupyterLab URL;
 - **Authentication** — `Password` (default), `Token`, or `Proxy cookie only` for SSO gateways;
 - **Credential** — the password, the token, or the browser cookie.
 
-Each connection in the list can be `Edit`ed (rename it or replace its credential; a blank field
-keeps the stored one) or removed with **Forget**. If verification fails, the previous connection and
+Choose **Edit** in the server list to rename a server or replace its credential, then select **Save**.
+Blank fields keep their stored values. Choose **Forget** and confirm to remove a connection.
+Notebooks bound to that server will show as disconnected. If verification fails, the previous connection and
 kernel bindings remain available. A loopback server is shown as `localhost`.
 
 **3. Write it into the profile.** Add a `config:` mapping to the plugin's row in
@@ -77,7 +79,7 @@ never reaches Jupyter. Sign in through the browser and bring its cookie along:
 
 1. Open the address in your browser and sign in as usual.
 2. DevTools → **Network** → any request to that host → **Request Headers** → copy the `Cookie:` value.
-3. In the panel, use the sliders icon → address → auth mode `Proxy cookie only` (or `Password`/`Token` when
+3. In **Manage servers**, choose **Add server** → address → auth mode `Proxy cookie only` (or `Password`/`Token` when
    Jupyter itself also wants one) → paste into **Proxy cookie** → `Connect`.
 
 The cookie is stored with the connection, so a restart keeps it until the gateway session expires;

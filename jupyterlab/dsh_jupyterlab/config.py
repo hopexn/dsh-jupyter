@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -28,23 +27,11 @@ _DSH_KEY_RE = re.compile(
 )
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
-
-
-def _dsh_home() -> Path:
-    configured = os.environ.get("DSH_HOME")
-    if configured:
-        return Path(configured).expanduser()
-    return Path.home() / ".dsh"
-
-
 def dsh_credentials_path() -> Path:
     """Return the credentials file used by a local DeepSeek Harness install."""
-    return _dsh_home() / ".credentials.yaml"
+    configured = os.environ.get("DSH_HOME")
+    home = Path(configured).expanduser() if configured else Path.home() / ".dsh"
+    return home / ".credentials.yaml"
 
 
 def read_dsh_api_key() -> Optional[str]:
@@ -69,7 +56,8 @@ def resolve_api_key() -> tuple[Optional[str], str]:
     if env_key:
         return env_key, "env"
 
-    if _env_bool("DSH_JUPYTERLAB_USE_DSH_CREDENTIALS", True):
+    use_dsh = os.environ.get("DSH_JUPYTERLAB_USE_DSH_CREDENTIALS", "1")
+    if use_dsh.strip().lower() not in {"0", "false", "no", "off", ""}:
         dsh_key = read_dsh_api_key()
         if dsh_key:
             return dsh_key, "dsh"
@@ -90,9 +78,7 @@ def completion_url() -> str:
     base = api_base_url()
     if base.endswith("/chat/completions"):
         return base
-    if base.endswith("/models"):
-        base = base[: -len("/models")]
-    return f"{base}/chat/completions"
+    return base.removesuffix("/models") + "/chat/completions"
 
 
 def models_url() -> str:
@@ -100,9 +86,7 @@ def models_url() -> str:
     base = api_base_url()
     if base.endswith("/models"):
         return base
-    if base.endswith("/chat/completions"):
-        base = base[: -len("/chat/completions")]
-    return f"{base}/models"
+    return base.removesuffix("/chat/completions") + "/models"
 
 
 def model_name() -> str:
@@ -125,35 +109,15 @@ def temperature() -> float:
         return 0.2
 
 
-def dsh_detected() -> bool:
-    return dsh_credentials_path().exists()
-
-
-@dataclass(frozen=True)
-class PublicConfig:
-    """Configuration safe to send to the browser."""
-
-    has_api_key: bool
-    key_source: str
-    model: str
-    api_base: str
-    max_tokens: int
-    temperature: float
-    dsh_detected: bool
-
-
-def public_config() -> PublicConfig:
-    key, source = resolve_api_key()
-    return PublicConfig(
-        has_api_key=key is not None,
-        key_source=source,
-        model=model_name(),
-        api_base=api_base_url(),
-        max_tokens=max_tokens(),
-        temperature=temperature(),
-        dsh_detected=dsh_detected(),
-    )
-
-
 def public_config_dict() -> dict:
-    return asdict(public_config())
+    """Only expose non-secret configuration to the browser."""
+    key, source = resolve_api_key()
+    return {
+        "has_api_key": key is not None,
+        "key_source": source,
+        "model": model_name(),
+        "api_base": api_base_url(),
+        "max_tokens": max_tokens(),
+        "temperature": temperature(),
+        "dsh_detected": dsh_credentials_path().exists(),
+    }

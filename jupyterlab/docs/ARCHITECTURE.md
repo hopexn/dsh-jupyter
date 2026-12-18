@@ -64,12 +64,13 @@
 ### 3.1 打开 notebook
 
 1. `src/index.ts` 注册 `INotebookTracker` 监听、右侧栏 widget 和工具栏按钮。
-2. 用户打开 notebook 后，`ChatController._syncCurrentNotebook()` 创建/切换
-   `NotebookThreads`。
+2. 用户打开 notebook 后，`ChatController._syncCurrentNotebook()` 创建或切换
+   `NotebookThreads`。当前对话 ID 取自 `session.meta.id`。
 3. `ConversationStore.list(notebookPath)` 读取该 notebook 的对话元数据；
    从 localStorage 恢复 active thread id，找不到时使用最近更新的对话或新草稿。
 4. `ConversationStore.load(id)` 恢复消息、LLM history、附件和 usage。
-5. 重命名**已打开**的 notebook 时，JupyterLab `context.pathChanged` 触发
+5. `_watchPanel()` 为每个打开的面板保存上一次路径并在面板释放时解除监听。
+   重命名**已打开**的 notebook 时，JupyterLab `context.pathChanged` 触发
    `ChatController._handleNotebookPathChanged()`：先把当前 session/list 的
    `notebookPath` 更新到新路径，再异步迁移 IndexedDB 中该路径的所有 thread，
    并把 localStorage active key 从旧路径搬到新路径；进行中的旧 load 会因 token
@@ -94,7 +95,7 @@ ChatPanel.submit()
 
 `src/agent.ts` 每轮：
 
-1. `bridge.buildModelContext()`：抓取 notebook 快照、revision、`<user_focus>`。
+1. `bridge.buildModelContext()` 将 notebook 快照、revision 和 `<user_focus>` 拼成上下文文本。
 2. 组装 system prompt + history，调用 `LLMClient.streamTurn()`。
 3. 流式回调 content / reasoning / usage。
 4. 如果有 tool calls：
@@ -104,11 +105,16 @@ ChatPanel.submit()
    - 进入下一轮。
 5. 没有 tool calls 时结束，保存 assistant 最终文本。
 
-最多 `MAX_TOOL_ROUNDS = 10` 轮。
+最多 `MAX_TOOL_ROUNDS = 10` 轮。回合失败或取消时，`ChatSession.send()` 回滚本轮
+LLM history，界面保留标为 `error` 或 `stopped` 的消息。回合结束后会话统一回到
+`idle`，用户可以继续发送。
 
 ### 3.4 工具执行
 
-工具定义在 `src/tools.ts`，执行在 `src/notebook.ts`：
+`src/tools.ts` 声明工具名、schema 和标签。`src/agent.ts` 的 `executeToolCall`
+负责把模型参数解析成 JSON 对象。`NotebookBridge.execute` 根据工具名分派，
+为需要现有单元格的五个工具统一查找目标。各操作检查自己的字段及实时编辑状态，
+通过 `ToolOutcome.ok` 区分结果，失败时携带错误码和说明。
 
 ```text
 read_notebook / read_cell
@@ -137,7 +143,8 @@ execute_cell
 ### 3.6 用量统计
 
 1. 后端请求体固定带 `stream_options: {include_usage: true}`。
-2. `LLMClient.handleEvent()` 在 choices 前后解析 `usage`：
+2. `LLMClient.streamTurn()` 内的 `handleEvent` 先解析 `usage`，再读取 `choices`，
+   因此只有用量的末帧也能计入统计。读取的字段包括
    - `prompt_tokens`
    - `completion_tokens`
    - `total_tokens`
@@ -188,8 +195,11 @@ payloads (keyPath id)
 - `notebookPath` index 用于按 notebook 取 thread；它是**可变路径键**，不是永久
   notebook 身份。打开中的 notebook 改名时，controller 会迁移 thread 和 active key。
 - localStorage key：`dsh-jupyterlab:active:<notebookPath>`，路径迁移时同步搬运。
-- 流式中的 assistant 消息和 running tool 在持久化时归一化为 stopped；
-  `sanitizeHistory()` 会裁掉不完整的 tool-call 组，避免刷新后 API 报错。
+- `ConversationStore` 复用同一个 IndexedDB 打开请求。浏览器无法打开数据库时，
+  当前页面仍可使用内存中的对话。
+- 保存时写入当前快照。恢复时由 `ConversationStore.load()` 统一将仍在流式生成的消息和
+  运行中的工具标为 `stopped`，再用 `sanitizeHistory()` 裁掉不完整的工具调用组。
+  旧快照里已经停止的消息保持原状态。
 - 浏览器清站点数据会清空对话；这是预期限制。
 
 ## 6. focus / 工具安全语义

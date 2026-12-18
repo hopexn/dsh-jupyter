@@ -5,9 +5,8 @@ export type CellType = 'code' | 'markdown' | 'raw';
 export interface CellSnapshot {
   id: string;
   index: number;
-  type: CellType;
+  type: string;
   source: string;
-  sourceTruncated: boolean;
   executionCount?: number | null;
   outputs?: string;
 }
@@ -19,13 +18,12 @@ export interface NotebookSnapshot {
   activeCellId: string | null;
   selectedCellIds: string[];
   kernelStatus: string;
-  kernelName?: string;
   dirty: boolean;
 }
 
 export interface ServerConfig {
   has_api_key: boolean;
-  key_source: 'env' | 'dsh' | 'none' | string;
+  key_source: 'env' | 'dsh' | 'none';
   model: string;
   api_base: string;
   max_tokens: number;
@@ -96,11 +94,7 @@ export interface TokenUsage {
   cachedTokens: number;
 }
 
-export interface ConversationUsage {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  cachedTokens: number;
+export interface ConversationUsage extends TokenUsage {
   lastPromptTokens: number;
   rounds: number;
   steps: number;
@@ -113,10 +107,6 @@ export interface ConversationPayload {
   usage?: ConversationUsage;
 }
 
-export interface StoredConversation extends ConversationMeta {
-  version: 1;
-}
-
 export interface ToolSchema {
   type: 'function';
   function: {
@@ -126,18 +116,14 @@ export interface ToolSchema {
   };
 }
 
-export interface ToolOutcome {
-  ok: boolean;
+export type ToolOutcome = {
   summary: string;
   detail?: string;
   /** Structured payload returned to the model. */
   data?: Record<string, unknown>;
-  error?: {
-    code: string;
-    message: string;
-    hint?: string;
-  };
-}
+} & (
+  { ok: true } | { ok: false; error: { code: string; message: string; hint?: string } }
+);
 
 export interface ToolPart {
   type: 'tool';
@@ -192,7 +178,7 @@ export interface AssistantMessage {
 
 export type ChatMessage = UserMessage | AssistantMessage;
 
-export type ChatStatus = 'idle' | 'thinking' | 'streaming' | 'tools' | 'error';
+export type ChatStatus = 'idle' | 'thinking' | 'streaming' | 'tools';
 
 export interface ChatViewState {
   notebookPath: string | null;
@@ -203,7 +189,6 @@ export interface ChatViewState {
   config: ServerConfig | null;
   configError: string | null;
   configLoading: boolean;
-  canSend: boolean;
   focus: NotebookFocusState | null;
   conversations: ConversationMeta[];
   activeConversationId: string | null;
@@ -213,7 +198,7 @@ export interface ChatViewState {
   modelCatalog: ModelCatalog | null;
   catalogLoading: boolean;
   catalogError: string | null;
-  activeModel: string | null;
+  activeModel: string;
   activeEffort: string | null;
   usage: ConversationUsage | null;
 }

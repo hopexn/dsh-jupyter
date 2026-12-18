@@ -159,42 +159,30 @@ export class LLMClient {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let done = false;
-
-    const consume = (final: boolean): void => {
-      const normalized = buffer.replace(/\r\n/g, '\n');
-      const events = normalized.split('\n\n');
-      buffer = final ? '' : (events.pop() ?? '');
-      if (final) {
-        // Keep a final event without a trailing blank line.
-        if (normalized.trim().length > 0 && events.length === 0) {
-          events.push(normalized);
-        }
-      }
-      for (const event of events) {
-        const dataLines: string[] = [];
-        for (const line of event.split('\n')) {
-          if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).replace(/^ /, ''));
-          }
-        }
-        if (dataLines.length > 0) {
-          handleEvent(dataLines.join('\n'));
-        }
-      }
-    };
 
     try {
-      while (!done) {
-        const result = await reader.read();
-        if (result.done) {
-          done = true;
-          buffer += decoder.decode();
-          consume(true);
+      for (;;) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const events = buffer.replace(/\r\n/g, '\n').split('\n\n');
+        // Preserve partial frames between reads, including the last one without a blank line.
+        if (!done) {
+          buffer = events.pop()!;
+        }
+        for (const event of events) {
+          const dataLines: string[] = [];
+          for (const line of event.split('\n')) {
+            if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).replace(/^ /, ''));
+            }
+          }
+          if (dataLines.length > 0) {
+            handleEvent(dataLines.join('\n'));
+          }
+        }
+        if (done) {
           break;
         }
-        buffer += decoder.decode(result.value, { stream: true });
-        consume(false);
       }
     } finally {
       reader.releaseLock();
@@ -216,7 +204,7 @@ export class LLMClient {
         .map(([index, call]) => ({
           id: call.id || `call_${Date.now()}_${index}`,
           name: call.name,
-          arguments: call.args || '{}'
+          arguments: call.args.trim() || '{}'
         }))
         .filter(call => call.name.length > 0)
     };
@@ -224,15 +212,15 @@ export class LLMClient {
 }
 
 function normalizeUsage(raw: any): TokenUsage {
-  const promptTokens = numberOrZero(raw?.prompt_tokens);
-  const completionTokens = numberOrZero(raw?.completion_tokens);
+  const promptTokens = numberOrZero(raw.prompt_tokens);
+  const completionTokens = numberOrZero(raw.completion_tokens);
   return {
     promptTokens,
     completionTokens,
-    totalTokens: numberOrZero(raw?.total_tokens) || promptTokens + completionTokens,
+    totalTokens: numberOrZero(raw.total_tokens) || promptTokens + completionTokens,
     cachedTokens:
-      numberOrZero(raw?.prompt_cache_hit_tokens) ||
-      numberOrZero(raw?.prompt_tokens_details?.cached_tokens)
+      numberOrZero(raw.prompt_cache_hit_tokens) ||
+      numberOrZero(raw.prompt_tokens_details?.cached_tokens)
   };
 }
 
@@ -241,10 +229,10 @@ function numberOrZero(value: unknown): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-function isAbortError(error: unknown): boolean {
+export function isAbortError(error: unknown): boolean {
   return (
-    (error instanceof DOMException && error.name === 'AbortError') ||
-    (error instanceof Error && error.name === 'AbortError')
+    (error instanceof DOMException || error instanceof Error) &&
+    error.name === 'AbortError'
   );
 }
 

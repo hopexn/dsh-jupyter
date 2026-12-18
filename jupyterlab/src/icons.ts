@@ -9,10 +9,3 @@ export const dshIcon = new LabIcon({
     <path d="M7 7.2a.9.9 0 0 1 .9.9v7.8a.9.9 0 0 1-1.8 0V8.1a.9.9 0 0 1 .9-.9Z" fill="currentColor" opacity=".55"/>
   </svg>`
 });
-
-export const sendIcon = new LabIcon({
-  name: 'dsh-jupyterlab:send',
-  svgstr: `<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <path d="M1.2 1.8a.8.8 0 0 1 .9-.2l12 6a.8.8 0 0 1 0 1.4l-12 6a.8.8 0 0 1-1.1-.9L2.2 8 .99 1.8a.8.8 0 0 1 .2-.2ZM4.1 8.7l-1 4.3 8.6-4.3-8.6-4.3 1 4.3h4.3v.9H4.1Z" fill="currentColor"/>
-  </svg>`
-});

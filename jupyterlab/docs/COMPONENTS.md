@@ -46,13 +46,13 @@ ChatWidget (src/widget.tsx, JupyterLab ReactWidget)
 |---|---|---|
 | `src/index.ts` | JupyterLab plugin、toolbar、palette、sidebar | `INotebookTracker`、`ChatWidget`；不注册 keybinding |
 | `src/widget.tsx` | React UI、Composer、菜单、弹窗、消息渲染 | `ChatPanel` `Composer` `ConversationList` `SettingsBody` |
-| `src/chat.ts` | 对话生命周期、thread 管理、路径迁移、状态聚合 | `ChatSession` `ChatController`；usage 唯一累加点 |
-| `src/agent.ts` | LLM tool loop、system prompt、工具回调 | `runAgentTurn`、`MAX_TOOL_ROUNDS`、`onUsage` |
+| `src/chat.ts` | 对话生命周期、thread 管理、路径迁移、状态聚合 | `ChatSession.send` 结束时恢复空闲，错误留在消息上。用量由 `ChatSession` 累加 |
+| `src/agent.ts` | LLM 工具循环、system prompt、参数解析 | `runAgentTurn`、`executeToolCall`、`MAX_TOOL_ROUNDS`、`onUsage` |
 | `src/llm.ts` | 认证 SSE 客户端 | content/reasoning/tool_calls/usage 解析；不存 key |
-| `src/notebook.ts` | JupyterLab notebook adapter | `NotebookBridge`、focus、revision、tools |
-| `src/tools.ts` | 工具 schema / 标签 / 参数 | 7 个 notebook 工具；加工具要同步 prompt 和测试 |
+| `src/notebook.ts` | JupyterLab notebook adapter | `NotebookBridge.execute` 分派工具、解析目标单元格，操作时检查焦点和 revision |
+| `src/tools.ts` | 工具 schema 和标签 | `NOTEBOOK_TOOLS` 声明 7 个工具的名称和参数类型 |
 | `src/storage.ts` | IndexedDB 持久化 | `ConversationStore`、threads/payloads、sanitizeHistory |
-| `src/types.ts` | 共享类型 | `ChatViewState`、`ConversationPayload`、`ConversationUsage` |
+| `src/types.ts` | 共享类型 | `ChatViewState`、`ConversationPayload`、`ConversationUsage`、`ToolOutcome` |
 | `src/icons.ts` | JupyterLab 工具栏图标 | 不改 notebook UI |
 | `style/index.css` | 插件布局、组件样式 | DSH tokens；portal 样式作用域 |
 | `style/dsh-tokens.css` | DSH 主题 tokens | 不全局泄漏；浅/深主题 |

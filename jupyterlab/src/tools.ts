@@ -5,7 +5,7 @@ import { ToolSchema } from './types';
  * stable cell ids rather than whole-notebook replacement, which keeps the
  * user's manual edits and undo history meaningful.
  */
-export const NOTEBOOK_TOOLS: ToolSchema[] = [
+export const NOTEBOOK_TOOLS = [
   {
     type: 'function',
     function: {
@@ -159,7 +159,7 @@ export const NOTEBOOK_TOOLS: ToolSchema[] = [
       }
     }
   }
-];
+] as const satisfies ToolSchema[];
 
 export const TOOL_LABELS: Record<string, string> = {
   read_notebook: '读取 Notebook',

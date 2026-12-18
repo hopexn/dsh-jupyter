@@ -37,6 +37,9 @@ python tests/e2e/run_e2e.py
 uv build --offline
 ```
 
+`pyproject.toml` 的 pytest 配置将本包目录放在导入路径首位，确保测试使用当前检出的
+Server 扩展，即使虚拟环境已安装另一个工作目录的可编辑版本。
+
 `npm run build:prod` 调用 `.venv` 里的 `jupyter labextension build`；PATH 上是系统
 jupyter（如 miniconda 的 4.6.4）时会去解析 `@jupyterlab/core-meta` 4.5.x，离线或限流
 时 403，看起来像网络问题，其实是环境问题。
@@ -51,6 +54,7 @@ jupyter（如 miniconda 的 4.6.4）时会去解析 `@jupyterlab/core-meta` 4.5.
 | `E2E_CONFLICT` | 延迟后 update code1；用户先手动修改 | `stale_cell`、用户源码保留 |
 | `E2E_FOCUS` | 纯文本回复 | `<user_focus>` 的 recent editing/cell id |
 | `E2E_ATTACH` | 纯文本回复 | 附件进入 `<attached_files>` / transcript |
+| `E2E_EMPTY` | 结束流但不返回文本或操作，随后发送普通消息 | 错误提示可见，允许重试，下一次请求排除失败回合 |
 | 其他 | 短文本回复 | 基础对话/持久化/菜单 |
 
 E2E 还覆盖：

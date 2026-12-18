@@ -34,7 +34,6 @@ def _write_server_config() -> Path:
 
 def _link_labextension() -> str | None:
     import sys
-    from pathlib import Path
 
     # A wheel install already placed the prebuilt assets in the Jupyter data
     # directory. Only editable/source installs need a development symlink.

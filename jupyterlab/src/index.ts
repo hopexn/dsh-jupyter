@@ -32,7 +32,6 @@ const plugin: JupyterFrontEndPlugin<void> = {
   ): void => {
     const controller = new ChatController(tracker);
     const widget = new ChatWidget(controller);
-    widget.id = 'dsh-jupyterlab-chat';
 
     app.shell.add(widget, 'right', { rank: 600 });
 
@@ -95,7 +94,7 @@ const plugin: JupyterFrontEndPlugin<void> = {
         panel.toolbar.addItem(name, button);
       }
     };
-    tracker.forEach(panel => addToolbarButton(panel));
+    tracker.forEach(addToolbarButton);
     tracker.widgetAdded.connect((_sender, panel) => addToolbarButton(panel));
 
     // Show the tab once the workspace is restored, but never focus its

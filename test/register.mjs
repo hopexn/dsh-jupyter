@@ -16,7 +16,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -27,7 +27,8 @@ import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 // test run must not add cells to the notebook they are using. `servers.json` lives under the same
 // home, so a connection added by a test must not leak into the running app either. Forced rather
 // than defaulted because the app's shell exports DSH_HOME, and inheriting it would defeat both.
-process.env.DSH_HOME = mkdtempSync(path.join(tmpdir(), 'dsh-jupyter-register-'))
+const testHome = mkdtempSync(path.join(tmpdir(), 'dsh-jupyter-register-'))
+process.env.DSH_HOME = testHome
 
 import * as plugin from '../lib/index.js'
 import { normalizeJupyterUrl } from '../lib/server.js'
@@ -171,7 +172,10 @@ await check('the config schema accepts a servers list and reports bad entries', 
   const missingUrl = validateConfig({ servers: [{ token: 'x' }] })
   assert.match(missingUrl.issues.map((issue) => issue.message).join(' '), /servers\[0\]\.url/)
   const wrongType = validateConfig({ servers: [{ url: 7 }] })
-  assert.match(wrongType.issues.map((issue) => issue.message).join(' '), /servers\[0\]\.url/)
+  assert.equal(wrongType.issues.length, 1)
+  assert.deepEqual(wrongType.issues[0].path, ['servers', 0, 'url'])
+  assert.match(wrongType.issues[0].message, /servers\[0\]\.url/)
+  assert.match(validateConfig({ servers: [{ url: '  ' }] }).issues[0].message, /non-empty string/)
 })
 await check('an empty config is accepted, so the plugin loads unconfigured', () => {
   const { value, issues } = validateConfig({})
@@ -267,6 +271,11 @@ await check('jupyter_status reports a reachable server', async () => {
   assert.match(textOf(result), /is reachable/)
   assert.match(textOf(result), /python3/)
 })
+await check('jupyter_status can report configuration without a live probe', async () => {
+  const result = await callTool(ctx, 'jupyter_status', { probe: false })
+  assert.notEqual(result.isError, true, textOf(result))
+  assert.match(textOf(result), /live state not requested/)
+})
 await check('jupyter_execute runs code and returns stdout', async () => {
   const result = await callTool(ctx, 'jupyter_execute', { code: 'print("from a tool call")\n6 * 7' })
   assert.notEqual(result.isError, true, textOf(result))
@@ -315,6 +324,14 @@ await check('jupyter_notebook runs, updates and deletes that cell', async () => 
 
   const updated = await callTool(ctx, 'jupyter_notebook', { action: 'update', id, source: 'print("changed")' }, 'notebook-update')
   assert.match(textOf(updated), /updated cell/)
+
+  const omitted = await callTool(ctx, 'jupyter_notebook', { action: 'update', id, source: null })
+  assert.equal(omitted.isError, true)
+  assert.match(textOf(omitted), /needs a "source" or a "kind"/)
+  const cleared = await callTool(ctx, 'jupyter_notebook', { action: 'update', id, source: '' })
+  assert.notEqual(cleared.isError, true, textOf(cleared))
+  const read = await callTool(ctx, 'jupyter_notebook', { action: 'read' })
+  assert.doesNotMatch(textOf(read), /print\("changed"\)/)
 
   const deleted = await callTool(ctx, 'jupyter_notebook', { action: 'delete', id }, 'notebook-delete')
   assert.match(textOf(deleted), /deleted cell/)
@@ -407,6 +424,7 @@ await check('the mounted plugin disposes cleanly', async () => {
   await disposeContext(ctx)
   await tick()
 })
+rmSync(testHome, { recursive: true })
 
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length > 0) {

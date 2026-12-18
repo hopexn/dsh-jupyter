@@ -75,5 +75,6 @@ include = [
 ]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["dsh_jupyterlab/tests"]
 asyncio_mode = "auto"

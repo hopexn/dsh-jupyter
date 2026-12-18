@@ -450,6 +450,18 @@ await check('an empty batch produces no message', async () => {
   assert.equal(messageForNotes([]), undefined)
 })
 
+await check('replacement moves a note to the end in both preview and delivery', () => {
+  const activity = new NotebookActivity()
+  activity.record('s', edit)
+  activity.record('s', { type: 'clear-all', count: 3 })
+  activity.record('s', { ...edit, source: 'latest = 3' })
+  const preview = activity.list('s')
+  assert.deepEqual(preview.map(note => note.key), ['clear-all', 'cell:cell-b'])
+  const delivered = activity.drain('s')
+  assert.deepEqual(delivered.map(note => note.uid), preview.map(note => note.uid))
+  assert.match(delivered[1].text, /latest = 3/)
+})
+
 await check('queued notes can be listed without consuming them', async () => {
   const activity = new NotebookActivity()
   activity.record('session-a', edit)
@@ -613,7 +625,7 @@ await check('a broken outline still delivers the notes', async () => {
 await check('a failing buffer never breaks the step', async () => {
   const { ctx, handlerFor } = captureContext()
   registerContextInjection(ctx, {
-    activity: { drain: () => { throw new Error('buffer is broken') } },
+    activity: { message: () => { throw new Error('buffer is broken') } },
   })
   const decision = { kind: 'enter', messages: [{ role: 'user', content: [] }] }
   const result = await step(handlerFor('agent/pre-step'), { decision })

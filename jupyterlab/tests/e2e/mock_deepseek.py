@@ -1,11 +1,11 @@
 """Deterministic DeepSeek-compatible streaming server for browser E2E tests.
 
-The mock supports three scripted conversations, all of which exercise real tool
-calls from the extension:
+The mock selects a scenario by the latest user message.
 
 - E2E_INSERT_RUN: insert a cell, then execute it in a second model round.
 - E2E_CONFLICT: wait for the user to edit a cell manually, then try to update
   that same cell. The extension must reject the stale write.
+- E2E_EMPTY: finish with no answer so the user can retry.
 - Anything else: answer with a short text response.
 
 It deliberately uses only the standard library so the E2E test has no extra
@@ -97,6 +97,8 @@ class MockDeepSeek:
                 try:
                     if "E2E_INSERT_RUN" in user_text:
                         mock._handle_insert_run(self, messages)
+                    elif "E2E_EMPTY" in user_text:
+                        mock._stream(self, [], finish_reason="stop")
                     elif "E2E_CONFLICT" in user_text:
                         mock._handle_conflict(self, messages)
                     else:
@@ -142,7 +144,7 @@ class MockDeepSeek:
             return
 
         if len(tool_messages) == 1:
-            payload = _parse_tool_payload(tool_messages[0])
+            payload = json.loads(tool_messages[0]["content"])
             cell_id = payload.get("cell_id")
             self._stream(
                 handler,
@@ -168,7 +170,7 @@ class MockDeepSeek:
             )
             return
 
-        execute_result = _parse_tool_payload(tool_messages[-1])
+        execute_result = json.loads(tool_messages[-1]["content"])
         status = "成功" if execute_result.get("ok") else "失败"
         self._stream(
             handler,
@@ -217,7 +219,7 @@ class MockDeepSeek:
             )
             return
 
-        result = _parse_tool_payload(tool_messages[-1])
+        result = json.loads(tool_messages[-1]["content"])
         if result.get("ok"):
             content = "修改成功。"
         else:
@@ -240,44 +242,41 @@ class MockDeepSeek:
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
         handler.send_header("Cache-Control", "no-cache")
         handler.end_headers()
-        try:
-            for delta in deltas:
-                event = {
-                    "id": "chatcmpl-mock",
-                    "object": "chat.completion.chunk",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {"role": "assistant", **delta},
-                            "finish_reason": None,
-                        }
-                    ],
-                }
-                handler.wfile.write(f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
-                handler.wfile.flush()
-            final = {
+        for delta in deltas:
+            event = {
                 "id": "chatcmpl-mock",
                 "object": "chat.completion.chunk",
-                "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", **delta},
+                        "finish_reason": None,
+                    }
+                ],
             }
-            handler.wfile.write(f"data: {json.dumps(final)}\n\n".encode())
-            usage = {
-                "id": "chatcmpl-mock",
-                "object": "chat.completion.chunk",
-                "choices": [],
-                "usage": {
-                    "prompt_tokens": 100,
-                    "completion_tokens": 20,
-                    "total_tokens": 120,
-                    "prompt_cache_hit_tokens": 80,
-                    "prompt_cache_miss_tokens": 20,
-                },
-            }
-            handler.wfile.write(f"data: {json.dumps(usage)}\n\n".encode())
-            handler.wfile.write(b"data: [DONE]\n\n")
+            handler.wfile.write(f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
             handler.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        final = {
+            "id": "chatcmpl-mock",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+        }
+        handler.wfile.write(f"data: {json.dumps(final)}\n\n".encode())
+        usage = {
+            "id": "chatcmpl-mock",
+            "object": "chat.completion.chunk",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+                "prompt_cache_hit_tokens": 80,
+                "prompt_cache_miss_tokens": 20,
+            },
+        }
+        handler.wfile.write(f"data: {json.dumps(usage)}\n\n".encode())
+        handler.wfile.write(b"data: [DONE]\n\n")
+        handler.wfile.flush()
 
 
 def _last_user_text(messages: list[dict]) -> str:
@@ -296,14 +295,3 @@ def _tool_messages_after_last_user(messages: list[dict]) -> list[dict]:
             result.append(message)
     result.reverse()
     return result
-
-
-def _parse_tool_payload(message: dict) -> dict:
-    content = message.get("content")
-    if not isinstance(content, str):
-        return {}
-    try:
-        parsed = json.loads(content)
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}

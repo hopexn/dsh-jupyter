@@ -183,6 +183,21 @@ await check('bad credentials produce an authentication error', async () => {
 // server this suite happens to run against.
 const FIRST_SERVER = 'http://first.invalid:9000/lab'
 const SECOND_SERVER = 'http://second.invalid:9000/lab'
+await check('a link reuses its client until the address or credentials change', () => {
+  const link = new ServerLink({ url: FIRST_SERVER, token: 'original' })
+  const client = link.client()
+  link.update({ name: 'local', kernelName: 'ir', token: ' ' })
+  assert.equal(link.client(), client)
+  assert.throws(() => link.update({ url: 'ftp://invalid' }), /unsupported protocol/)
+  assert.equal(link.client(), client)
+  link.update({ url: FIRST_SERVER + '?token=embedded', token: 'stale' })
+  assert.equal(link.client().token, 'embedded')
+  assert.notEqual(link.client(), client)
+  link.update({ url: SECOND_SERVER, password: 'fresh' })
+  assert.equal(link.client().token, undefined)
+  assert.equal(link.authMode, 'password')
+})
+
 await check('a credential is never carried across to a different server', () => {
   const switching = new JupyterRuntime({ url: FIRST_SERVER, token: 'secret-token', password: 'secret-password' })
   assert.equal(switching.settings.token, 'secret-token')
@@ -282,6 +297,30 @@ await check('remote projects isolate sessions, verify cwd and protect external e
     model.dispose()
     runtime.projects = undefined
     await runtime.kernelAction(session, 'shutdown')
+  }
+})
+
+await check('server management works without a conversation and refreshes open pickers', async () => {
+  const saved = process.env.DSH_HOME
+  process.env.DSH_HOME = path.join(stateDirectory, 'server-manager')
+  const isolated = new JupyterRuntime({})
+  const model = new Notebooks({ directory: path.join(stateDirectory, 'server-pages'), execute: () => {} })
+  const tasks = new JupyterTasks(isolated, model)
+  const events = []
+  model.subscribe('watch', event => events.push(event.type))
+  try {
+    const result = await tasks.command({ action: 'connectServer', url: URL_UNDER_TEST, ...credentialFields(URL_UNDER_TEST) })
+    assert.equal(result.server, FIRST_KEY)
+    await tasks.command({ action: 'connectServer', url: FIRST_KEY, name: 'Renamed' })
+    assert.equal(tasks.connections().servers[0].name, 'Renamed')
+    await assert.rejects(tasks.command({ action: 'forgetServer', server: FIRST_KEY }), /Confirm/)
+    await tasks.command({ action: 'forgetServer', server: FIRST_KEY, confirm: true })
+    assert.deepEqual(tasks.connections().servers, [])
+    assert.deepEqual(events, ['notebook', 'notebook', 'notebook'])
+  } finally {
+    model.dispose()
+    isolated.dispose()
+    process.env.DSH_HOME = saved
   }
 })
 

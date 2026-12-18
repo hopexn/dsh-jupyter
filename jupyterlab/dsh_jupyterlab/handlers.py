@@ -11,10 +11,11 @@ import hashlib
 import json
 import logging
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 import httpx
 import tornado.web
+from tornado.iostream import StreamClosedError
 from jupyter_server.base.handlers import APIHandler
 from jupyter_server.utils import url_path_join
 
@@ -61,7 +62,6 @@ class ModelsHandler(APIHandler):
 class ChatHandler(APIHandler):
     """Stream an OpenAI-compatible chat completion without leaking the key."""
 
-    _upstream: Optional[httpx.Response] = None
     _client_disconnected = False
 
     def on_connection_close(self) -> None:
@@ -76,8 +76,7 @@ class ChatHandler(APIHandler):
             return
 
         try:
-            payload = self.get_json_body()
-            request_body = self._build_upstream_body(payload)
+            request_body = self._build_upstream_body(self.get_json_body())
         except ValueError as exc:
             self.set_status(400)
             self.finish(json.dumps({"error": str(exc)}))
@@ -116,62 +115,38 @@ class ChatHandler(APIHandler):
                 async with client.stream(
                     "POST", url, headers=headers, json=request_body
                 ) as upstream:
-                    self._upstream = upstream
-                    if upstream.status_code >= 400:
-                        body = await upstream.aread()
-                        message = _upstream_error_message(body, upstream.status_code)
-                        LOGGER.warning(
-                            "DeepSeek API returned %s (%s credentials): %s",
-                            upstream.status_code,
-                            source,
-                            message,
-                        )
-                        # The response headers are already committed to SSE;
-                        # signal a typed error that the client can render.
-                        self.write(_sse({"dsh_error": {"message": message}}))
-                        await self.flush()
+                    if upstream.status_code < 400:
+                        async for chunk in upstream.aiter_bytes():
+                            if self._client_disconnected:
+                                return
+                            if chunk:
+                                self.write(chunk)
+                                await self.flush()
                         return
 
-                    async for chunk in upstream.aiter_bytes():
-                        if self._client_disconnected:
-                            break
-                        if chunk:
-                            self.write(chunk)
-                            await self.flush()
-        except httpx.HTTPError as exc:
-            LOGGER.warning("DeepSeek proxy request failed: %s", exc)
-            if not self._client_disconnected:
-                try:
-                    self.write(
-                        _sse(
-                            {
-                                "dsh_error": {
-                                    "message": f"无法连接 DeepSeek API：{exc.__class__.__name__}。"
-                                    "请检查网络、DEEPSEEK_API_BASE 或代理设置。"
-                                }
-                            }
-                        )
+                    message = _upstream_error_message(await upstream.aread(), upstream.status_code)
+                    LOGGER.warning(
+                        "DeepSeek API returned %s (%s credentials)", upstream.status_code, source
                     )
-                    await self.flush()
-                except (ConnectionError, tornado.web.HTTPError):
-                    pass
-        except Exception as exc:  # pragma: no cover - defensive boundary
-            LOGGER.exception("Unexpected error in DeepSeek proxy")
-            if not self._client_disconnected:
-                try:
-                    self.write(_sse({"dsh_error": {"message": f"代理异常：{exc}"}}))
-                    await self.flush()
-                except (ConnectionError, tornado.web.HTTPError):
-                    pass
-        finally:
-            self._upstream = None
-            if not self._client_disconnected:
-                try:
-                    self.finish()
-                except Exception:
-                    pass
+        except (StreamClosedError, ConnectionError):
+            return
+        except httpx.HTTPError as exc:
+            LOGGER.warning("DeepSeek proxy request failed: %s", type(exc).__name__)
+            message = (
+                f"无法连接 DeepSeek API：{type(exc).__name__}。"
+                "请检查网络、DEEPSEEK_API_BASE 或代理设置。"
+            )
+        except Exception as exc:
+            # Upstream exceptions can contain request headers. Only log the type.
+            LOGGER.error("Unexpected error in DeepSeek proxy: %s", type(exc).__name__)
+            message = "代理异常，请检查 Jupyter Server 日志。"
 
-    def _build_upstream_body(self, payload: Any) -> dict:
+        if not self._client_disconnected:
+            error = {"dsh_error": {"message": message}}
+            self.write(f"data: {json.dumps(error, ensure_ascii=False)}\n\n")
+
+    @staticmethod
+    def _build_upstream_body(payload: Any) -> dict:
         if not isinstance(payload, dict):
             raise ValueError("请求体必须是 JSON 对象。")
 
@@ -185,10 +160,9 @@ class ChatHandler(APIHandler):
         text_total = 0
         for raw in messages:
             message = _clean_message(raw)
-            text_total += len(message.get("content") or "")
+            text_total += len(message["content"] or "")
             text_total += sum(
-                len(str(part.get("function", {}).get("arguments", "")))
-                for part in message.get("tool_calls") or []
+                len(call["function"]["arguments"]) for call in message.get("tool_calls", [])
             )
             clean_messages.append(message)
         if text_total > MAX_TOTAL_TEXT:
@@ -206,8 +180,6 @@ class ChatHandler(APIHandler):
                     or not isinstance(tool["function"].get("name"), str)
                 ):
                     raise ValueError("tools 中包含无效的 function 定义。")
-        else:
-            tools = []
 
         model = payload.get("model") or dsh_config.model_name()
         if not isinstance(model, str) or not 0 < len(model) <= 160:
@@ -242,7 +214,7 @@ def _clean_message(raw: Any) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("messages 中每一项都必须是对象。")
     role = raw.get("role")
-    if role not in {"system", "user", "assistant", "tool"}:
+    if role not in ("system", "user", "assistant", "tool"):
         raise ValueError(f"不支持的消息角色：{role!r}。")
 
     content = raw.get("content", "")
@@ -290,8 +262,12 @@ def _clean_message(raw: Any) -> dict:
 
 
 def _upstream_error_message(body: bytes, status: int) -> str:
+    text = body.decode("utf-8", "replace").strip()
     try:
-        parsed = json.loads(body.decode("utf-8", "replace"))
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
         error = parsed.get("error", parsed)
         if isinstance(error, dict):
             detail = error.get("message") or error.get("type")
@@ -299,31 +275,23 @@ def _upstream_error_message(body: bytes, status: int) -> str:
             detail = str(error)
         if detail:
             return f"DeepSeek API 返回 {status}：{detail}"
-    except (ValueError, AttributeError):
-        pass
-    text = body.decode("utf-8", "replace").strip()
     if text:
         return f"DeepSeek API 返回 {status}：{text[:400]}"
     return f"DeepSeek API 返回 {status}。"
 
 
-def _sse(data: dict) -> str:
-    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
 async def _model_catalog() -> dict[str, Any]:
     """Fetch and normalize the provider model list with a short-lived cache."""
     default_model = dsh_config.model_name()
+    default_entry = {
+        "id": default_model,
+        "label": default_model,
+        "supports_effort": False,
+        "effort_levels": [],
+        "default_effort": None,
+    }
     fallback = {
-        "models": [
-            {
-                "id": default_model,
-                "label": default_model,
-                "supports_effort": False,
-                "effort_levels": [],
-                "default_effort": None,
-            }
-        ],
+        "models": [default_entry],
         "default_model": default_model,
         "catalog_available": False,
         "provider": "deepseek",
@@ -339,13 +307,8 @@ async def _model_catalog() -> dict[str, Any]:
         f"{dsh_config.api_base_url()}|{key[-8:]}".encode("utf-8")
     ).hexdigest()[:16]
     now = time.time()
-    cached = _MODEL_CACHE.get("payload")
-    if (
-        cached is not None
-        and _MODEL_CACHE.get("signature") == signature
-        and now < float(_MODEL_CACHE.get("expires") or 0)
-    ):
-        return cached
+    if _MODEL_CACHE["signature"] == signature and now < _MODEL_CACHE["expires"]:
+        return _MODEL_CACHE["payload"]
 
     headers = {
         "Authorization": f"Bearer {key}",
@@ -360,7 +323,7 @@ async def _model_catalog() -> dict[str, Any]:
             response.raise_for_status()
             raw = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        LOGGER.info("Could not load DeepSeek model catalog: %s", exc)
+        LOGGER.info("Could not load DeepSeek model catalog: %s", type(exc).__name__)
         fallback["error"] = "模型目录暂时不可用，已使用默认模型。"
         return fallback
 
@@ -371,12 +334,14 @@ async def _model_catalog() -> dict[str, Any]:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
                 continue
             model_id = entry["id"]
-            effort = entry.get("effort") if isinstance(entry.get("effort"), dict) else {}
+            effort = entry.get("effort")
+            if not isinstance(effort, dict):
+                effort = {}
+            supported = effort.get("supported_levels")
             levels = [
-                level
-                for level in effort.get("supported_levels", [])
+                level for level in supported
                 if isinstance(level, str) and level in VALID_EFFORTS
-            ] if isinstance(effort.get("supported_levels"), list) else []
+            ] if isinstance(supported, list) else []
             default_effort = effort.get("default_level")
             if default_effort not in levels:
                 default_effort = levels[0] if levels else None
@@ -393,24 +358,13 @@ async def _model_catalog() -> dict[str, Any]:
         fallback["error"] = "模型目录为空，已使用默认模型。"
         return fallback
 
-    if default_model not in {model["id"] for model in models}:
-        models.insert(
-            0,
-            {
-                "id": default_model,
-                "label": default_model,
-                "supports_effort": False,
-                "effort_levels": [],
-                "default_effort": None,
-            },
-        )
+    if not any(model["id"] == default_model for model in models):
+        models.insert(0, default_entry)
     payload = {
+        **fallback,
         "models": models,
-        "default_model": default_model if any(m["id"] == default_model for m in models) else models[0]["id"],
         "catalog_available": True,
-        "provider": "deepseek",
         "fetched_at": int(now * 1000),
-        "error": None,
     }
     _MODEL_CACHE.update(
         {"signature": signature, "expires": now + MODEL_CACHE_TTL_SECONDS, "payload": payload}

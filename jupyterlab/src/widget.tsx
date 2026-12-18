@@ -52,7 +52,6 @@ import {
   ChatMessage,
   ChatViewState,
   ConversationMeta,
-  ModelInfo,
   NotebookFocusState,
   ServerConfig,
   ToolPart
@@ -181,16 +180,11 @@ function ChatPanel({ controller }: ChatPanelProps): JSX.Element {
   }, [state.activeConversationId, state.notebookPath]);
 
   useEffect(() => {
-    if (!state.configLoading && state.config === null) {
-      void controller.refreshConfig();
-    }
-    // The initial connection check should run once when the panel mounts.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (stickToBottom.current) {
-      scrollToBottom(scrollRef.current);
+    const node = scrollRef.current;
+    if (stickToBottom.current && node) {
+      window.requestAnimationFrame(() => {
+        node.scrollTop = node.scrollHeight;
+      });
     }
   }, [state.messages, state.status]);
 
@@ -206,7 +200,7 @@ function ChatPanel({ controller }: ChatPanelProps): JSX.Element {
   const busy = state.status !== 'idle';
   const noNotebook = !state.notebookPath;
   const noKey = !state.config?.has_api_key;
-  const model = state.activeModel ?? state.config?.model ?? '';
+  const model = state.activeModel;
   const modelInfo = state.modelCatalog?.models.find(item => item.id === model);
   const modelLabel = compactModelLabel(modelInfo?.label ?? model);
   const effortOptions = useMemo(() => {
@@ -230,8 +224,7 @@ function ChatPanel({ controller }: ChatPanelProps): JSX.Element {
 
   const submit = (): void => {
     const text = draft.trim();
-    const files = attachments;
-    if ((!text && files.length === 0) || busy || noNotebook) {
+    if ((!text && attachments.length === 0) || busy || noNotebook) {
       return;
     }
     if (noKey) {
@@ -242,7 +235,7 @@ function ChatPanel({ controller }: ChatPanelProps): JSX.Element {
     setAttachments([]);
     setAttachmentError(null);
     stickToBottom.current = true;
-    void controller.send(text, files);
+    void controller.send(text, attachments);
   };
 
   const addFiles = async (
@@ -335,11 +328,10 @@ function ChatPanel({ controller }: ChatPanelProps): JSX.Element {
       setShowSettings(true);
       return;
     }
-    const files = attachments;
     setAttachments([]);
     setAttachmentError(null);
     stickToBottom.current = true;
-    void controller.send(STARTER_PROMPT, files);
+    void controller.send(STARTER_PROMPT, attachments);
   };
 
   const modelChoices: MenuItem[] = (state.modelCatalog?.models ?? []).map(item => ({
@@ -682,9 +674,9 @@ function ChatPanel({ controller }: ChatPanelProps): JSX.Element {
                   setGenerationMenuOpen(false);
                   setGenerationPane('root');
                   if (id.startsWith('model:')) {
-                    void controller.setModel(id.slice('model:'.length));
+                    controller.setModel(id.slice('model:'.length));
                   } else if (id.startsWith('effort:')) {
-                    void controller.setEffort(id.slice('effort:'.length));
+                    controller.setEffort(id.slice('effort:'.length));
                   }
                 }}
                 onClose={() => {
@@ -1162,7 +1154,7 @@ function ToolCard({ part }: { part: ToolPart }): JSX.Element {
           <Icon size={14} />
         </span>
         <span className="dsh-tool-label">{part.label}</span>
-        <span className="dsh-tool-summary" title={part.summary ?? undefined}>
+        <span className="dsh-tool-summary" title={part.summary}>
           {part.summary ?? ''}
         </span>
         <StateDot state={state} size={11} />
@@ -1218,10 +1210,9 @@ function ConversationList({
 
   const finishRename = (): void => {
     const id = editingId;
-    const title = editingTitle.trim();
     setEditingId(null);
-    if (id && title) {
-      onRename(id, title);
+    if (id) {
+      onRename(id, editingTitle);
     }
   };
 
@@ -1600,13 +1591,4 @@ function formatRelative(at: number): string {
     default:
       return '';
   }
-}
-
-function scrollToBottom(node: HTMLDivElement | null): void {
-  if (!node) {
-    return;
-  }
-  window.requestAnimationFrame(() => {
-    node.scrollTop = node.scrollHeight;
-  });
 }
