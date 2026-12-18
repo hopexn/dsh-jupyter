@@ -82,6 +82,36 @@ await check('switching a cell to markdown quotes the prose', async () => {
   assert.match(note.text, /# Findings/)
 })
 
+await check('replacement moves to the end and a later edit leaves the execution intact', () => {
+  const run = { ...edit, type: 'run-start' }
+  const end = { ...run, type: 'run-end', execution: { status: 'ok', outputs: [{ type: 'text', text: '42' }] } }
+  const notes = notesOf([edit, run, { type: 'clear-all', count: 1 }, end, edit])
+  assert.deepEqual(notes.map(n => n.type), ['clear-all', 'run-end', 'edit'])
+  assert.match(notes[1].text, /42/)
+  assert.match(notes[2].text, /did not run/)
+})
+
+await check('a large outline never crowds out the last line of the error', () => {
+  const notes = notesOf([{ ...edit, type: 'run-end', execution: { status: 'error',
+    outputs: [{ type: 'error', text: 'x'.repeat(9000) + 'FinalError' }] } }])
+  const text = messageForNotes(notes, { outline: 'y'.repeat(10000) }).content[0].text
+  assert.ok(text.length <= 6000)
+  assert.match(text, /FinalError/)
+})
+
+await check('removing an active execution suppresses its completion without removing a later run', () => {
+  const activity = new NotebookActivity()
+  const run = { ...edit, type: 'run-start', ticket: {} }
+  activity.record('s', run)
+  const [{ uid }] = activity.list('s')
+  activity.remove('s', uid)
+  activity.record('s', { ...run, type: 'run-end' })
+  assert.equal(activity.pending('s'), 0)
+  activity.record('s', { ...run, ticket: {} })
+  activity.remove('s', uid)
+  assert.equal(activity.pending('s'), 1)
+})
+
 await check('a run start is replaced by its outcome', async () => {
   const activity = new NotebookActivity()
   const session = 'session-a'
@@ -208,6 +238,14 @@ await check('a switch says the cell numbers in older notes now point elsewhere',
   assert.match(note.text, /It holds 3 cell\(s\)/)
   // The reason the note exists at all: every earlier note numbered cells in another notebook.
   assert.match(note.text, /read the notebook again before naming a cell by number/)
+})
+
+await check('notebook management notes distinguish renaming, closing and deleting', () => {
+  for (const [type, verb] of [['renameNotebook', 'renamed'], ['closeNotebook', 'closed'], ['deleteNotebook', 'deleted']]) {
+    const [note] = notesOf([{ type, oldName: 'analysis', name: 'results' }])
+    assert.ok(note.text.includes(verb))
+    assert.match(note.text, /analysis.*results/)
+  }
 })
 
 await check('a new notebook is announced as empty, with the old one still there', async () => {

@@ -24,6 +24,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { collectArtifacts, summarizeOutputs } from '../lib/kernel.js'
+import { JupyterTasks } from '../lib/tasks.js'
+import { RemoteProjects } from '../lib/projects.js'
+import { Notebooks } from '../lib/notebook.js'
+import { NotebookActivity, registerContextInjection } from '../lib/activity.js'
 import { JupyterRuntime } from '../lib/runtime.js'
 import { ServerLink, serverLabel, serverKey } from '../lib/connections.js'
 import { JupyterError, JupyterServerClient, normalizeJupyterUrl } from '../lib/server.js'
@@ -227,6 +231,140 @@ await check('an unreachable host produces an unreachable error', async () => {
 })
 
 console.log('\nexecution')
+await check('remote projects isolate sessions, verify cwd and protect external edits', async () => {
+  const session = 'project-' + Date.now()
+  const projects = new RemoteProjects(runtime, (id, server) => model.projectSelection(id, server))
+  const model = new Notebooks({
+    projects, execute: (...args) => runtime.execute(...args),
+    servers: () => ({ configured: true, default: runtime.defaultServer(), servers: runtime.servers() }),
+  })
+  runtime.projects = projects
+  try {
+    let view = await model.view(session)
+    const { server, root } = view.remote
+    const target = { server, root, notebookId: view.notebookId }
+    assert.notEqual(projects.resolve(session + '-other', server), root)
+    const run = await runtime.execute(session, 'import os\nprint(os.getcwd())\nprint(os.path.isdir("outputs/figures"))')
+    assert.equal(run.executionCount, 1)
+    assert.ok(run.project.endsWith(root), run.project)
+    assert.match(summarizeOutputs(run.outputs).stdout, /True/)
+    const id = view.cells[0].id
+    const edit = source => model.command(session, { action: 'updateCell', id, source })
+    await edit('x = 1')
+    for (let i = 0; i < 60 && model.remoteState(session).status !== 'saved'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    const remote = model.remoteState(session)
+    assert.equal(remote.status, 'saved', remote.error)
+    const original = await projects.open(server, remote.path)
+    assert.match(String(original.cells[0].source), /x = 1/)
+    await edit('x = 2')
+    const save = copy => model.command(session, { action: 'saveRemote', ...target, copy })
+    assert.equal((await save()).remote.status, 'saved')
+    const checkVersion = () => model.taskPreview(server, session, view.notebookId, 0, true)
+    assert.equal((await checkVersion()).changed, false)
+    original.cells[0].source = ['external']
+    await runtime.client(server).json('/api/contents/' + remote.path, { method: 'PUT', json: { type: 'notebook', format: 'json', content: original } })
+    const stale = await checkVersion()
+    assert.equal(stale.changed, true)
+    assert.equal(stale.cells[0].source, 'x = 2')
+    await edit('x = 3')
+    assert.equal((await save()).remote.status, 'conflict')
+    assert.notEqual((await save(true)).remote.path, remote.path)
+    view = await model.command(session, { action: 'openRemote', ...target, path: remote.path })
+    assert.equal(view.cells[0].source, 'external')
+    assert.equal(view.remote.status, 'local')
+    const path = root + '/中文 项目'
+    await model.command(session, { action: 'setProject', ...target, notebookId: view.notebookId, path })
+    const moved = await runtime.execute(session, 'print(os.getcwd())')
+    assert.ok(moved.project.endsWith(path), moved.project)
+  } finally {
+    model.dispose()
+    runtime.projects = undefined
+    await runtime.kernelAction(session, 'shutdown')
+  }
+})
+
+await check('global task manager starts a saved run, interrupts its kernel and cleans all bindings on shutdown', async () => {
+  const session = 'managed-e2e'
+  const model = new Notebooks({
+    directory: path.join(stateDirectory, 'managed'),
+    execute: (...args) => runtime.execute(...args),
+    servers: () => ({ configured: true, default: runtime.defaultServer(), servers: runtime.servers() }),
+  })
+  const tasks = new JupyterTasks(runtime, model)
+  const { cells: [cell] } = await model.view(session)
+  const update = source => model.command(session, { action: 'updateCell', id: cell.id, source })
+  const list = () => tasks.list(FIRST_KEY)
+  const page = async () => (await list()).pages.find(row => row.session === session)
+  const command = (action, target) => tasks.command({ server: FIRST_KEY, action, ...target, confirm: true })
+  try {
+    await update('print(6 * 7)')
+    const preview = async () => tasks.preview(new URLSearchParams({ server: FIRST_KEY, session, notebookId: (await page()).notebookId }))
+    assert.equal((await preview()).cells[0].source, 'print(6 * 7)')
+    assert.equal((await page()).kernelId, undefined)
+    await command('start', await page())
+    const kernelId = (await page()).kernelId
+    assert.ok(kernelId)
+    await runtime.execute(session, 'pass')
+    await command('run', await page())
+    await model.idle(session)
+    assert.match(JSON.stringify((await model.view(session)).cells[0].outputs), /42/)
+    await update('import time; time.sleep(12)')
+    await command('run', await page())
+    for (let i = 0; i < 30 && (await page()).state !== 'busy'; i++) await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal((await page()).state, 'busy')
+    assert.equal((await preview()).running, 0)
+    assert.equal((await preview()).cells[0].status, 'running')
+    await command('interrupt', { kernelId })
+    await model.idle(session)
+    assert.equal((await model.view(session)).cells[0].status, 'error')
+    await command('restart', { kernelId })
+    assert.equal(runtime.taskBindings(FIRST_KEY).get(session), kernelId)
+    await command('shutdown', { kernelId })
+    assert.equal(runtime.taskBindings(FIRST_KEY).has(session), false)
+    await assert.rejects(command('shutdown', { kernelId }))
+    assert.equal((await page()).kernelId, undefined)
+  } finally {
+    model.dispose()
+    await runtime.kernelAction(session, 'shutdown')
+  }
+})
+
+await check('real panel execution reaches pre-step once, with matching preview and mode', async () => {
+  const activity = new NotebookActivity()
+  const notebooks = new Notebooks({ activity, execute: (...args) => runtime.execute(...args) })
+  const session = 'panel-real'
+  const id = (await notebooks.view(session)).cells[0].id
+  let hook
+  registerContextInjection({ on: (_, listener) => { hook = listener } }, { activity, notebooks })
+  const step = () => hook({ agent: { session: { header: { id: session } } }, step: 2 }, async () => ({ kind: 'enter', messages: [] }))
+  const run = async source => {
+    await notebooks.command(session, { action: 'runCell', id, source })
+    await notebooks.idle(session)
+    const { preview } = notebooks.syncState(session, true)
+    const { messages } = await step()
+    assert.equal(messages[0]?.content[0].text ?? '', preview)
+    assert.equal((await step()).messages.length, 0)
+    return preview
+  }
+  try {
+    const result = await run('print(6*7)\n10**3')
+    assert.match(result, /42\s+1000/)
+    assert.match(result, /kernel=.*In\[1\]/)
+    assert.match(await run('1/0'), /ZeroDivisionError/)
+    await notebooks.command(session, { action: 'setSyncMode', mode: 'compact' })
+    const compact = await run('print("private-output")')
+    assert.match(compact, /Ran cell/)
+    assert.doesNotMatch(compact, /private-output/)
+    assert.match(await run('1/0'), /ZeroDivisionError/)
+    await notebooks.command(session, { action: 'setSyncMode', mode: 'off' })
+    assert.equal(await run('print(99)'), '')
+  } finally {
+    await runtime.kernelAction(session, 'shutdown')
+  }
+})
+
 const session = 'e2e-session'
 let firstKernel
 await check('first execution starts a kernel and returns stdout plus the final value', async () => {
@@ -238,6 +376,33 @@ await check('first execution starts a kernel and returns stdout plus the final v
   assert.equal(summary.stdout, 'hello from the kernel\n')
   assert.equal(summary.result, '41')
   assert.equal(typeof result.executionCount, 'number')
+})
+await check('concurrent first executions share a kernel and one execution queue', async () => {
+  const key = 'parallel-start'
+  try {
+    const results = await Promise.all([1, 2, 3].map(() =>
+      runtime.execute(key, 'n = globals().get("n", 0) + 1\nn')))
+    assert.equal(new Set(results.map(result => result.kernelId)).size, 1)
+    assert.deepEqual(results.map(result => summarizeOutputs(result.outputs).result).sort(), ['1', '2', '3'])
+  } finally {
+    await runtime.kernelAction(key, 'shutdown')
+  }
+})
+await check('failed verification keeps the original client, settings, mirror and kernel', async () => {
+  const before = runtime.settings
+  const client = runtime.client()
+  const mirror = () => existsSync(serversFile()) ? readFileSync(serversFile(), 'utf8') : null
+  const saved = mirror()
+  await assert.rejects(runtime.connectServer({ url: FIRST_KEY, name: 'failed edit', token: 'invalid-test-token' },
+    { makeDefault: true, forgetKernels: true }))
+  assert.deepEqual(runtime.settings, before)
+  assert.equal(runtime.client(), client)
+  assert.equal(mirror(), saved)
+  assert.equal((await runtime.ensureKernel(session)).entry.kernelId, firstKernel)
+  const list = runtime.servers()
+  await assert.rejects(runtime.connectServer({ url: 'http://127.0.0.1:9', token: 'unused' }))
+  assert.deepEqual(runtime.servers(), list)
+  assert.equal(mirror(), saved)
 })
 await check('state persists across calls on the same kernel', async () => {
   const result = await runtime.execute(session, 'print("x is", x + 1)')

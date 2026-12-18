@@ -117,6 +117,7 @@ function makeReact(slots) {
       return [slots[slot], (value) => { slots[slot] = typeof value === 'function' ? value(slots[slot]) : value }]
     },
     useCallback: (fn) => fn,
+    useSyncExternalStore: (_, read) => read(),
   }
 }
 
@@ -161,6 +162,7 @@ function loadBundle() {
 /** A view payload shaped exactly like the host's. */
 function viewOf(cells, extra = {}) {
   return {
+    syncMode: 'smart',
     sessionId: 's1',
     revision: 3,
     path: null,
@@ -281,13 +283,23 @@ await check('apply() runs without throwing and injects its stylesheet once', () 
   assert.match(page.head.children[0].textContent, /--dsw-alias-label-primary/, 'styles must use theme tokens')
   assert.doesNotMatch(page.head.children[0].textContent, /#[0-9a-fA-F]{3,6}\b/, 'no hard-coded colours in the chrome')
 })
+await check('a refreshed factory updates stale CSS without adding a second stylesheet', () => {
+  const style = page.head.children[0]
+  const expected = style.textContent
+  style.textContent = 'previous version'
+  const isolated = { ...page.ctx, locale: { ...page.ctx.locale, register: () => () => {} },
+    sidebarRightTabs: { register: () => () => {} }, slots: { ...page.ctx.slots, register: () => () => {} } }
+  page.registration.factory(() => page.React).apply(isolated)
+  assert.equal(style.textContent === expected, true)
+  assert.equal(page.head.children.length, 1)
+})
 await check('it registers both dictionaries with every key the UI asks for', () => {
   assert.equal(page.registered.locales.length, 1)
   assert.equal(page.registered.locales[0].ns, 'jupyterlab')
   assert.deepEqual(Object.keys(page.registered.locales[0].dicts).sort(), ['en', 'zh'])
   const english = page.registered.locales[0].dicts.en
   const chinese = page.registered.locales[0].dicts.zh
-  const keys = ['title', 'open', 'openLabel', 'addCell', 'run', 'runHint', 'remove', 'up', 'down', 'done', 'restart', 'interrupt', 'clearOutputs', 'loading', 'retry', 'noKernel', 'running', 'placeholder', 'notesTitle', 'discardNotes', 'agent', 'agentCell', 'runAll', 'runAllHint', 'stopRunAll', 'stopRunAllHint', 'exportIpynb', 'exportHint', 'importIpynb', 'importHint', 'importBad', 'insertBelow', 'showMore', 'showLess', 'dismiss', 'cellLabel', 'outputLabel', 'toCode', 'toMarkdown', 'editorHint', 'changed', 'changedByAgent', 'keepChange', 'undoChange',
+  const keys = ['title', 'cellCount', 'cellSingle', 'open', 'openLabel', 'addCell', 'run', 'runHint', 'remove', 'up', 'down', 'done', 'restart', 'interrupt', 'clearOutputs', 'loading', 'retry', 'noKernel', 'running', 'placeholder', 'notesTitle', 'discardNotes', 'agent', 'agentCell', 'runAll', 'runAllHint', 'stopRunAll', 'stopRunAllHint', 'exportIpynb', 'exportHint', 'importIpynb', 'importHint', 'importBad', 'insertBelow', 'showMore', 'showLess', 'dismiss', 'cellLabel', 'outputLabel', 'toCode', 'toMarkdown', 'editorHint', 'changed', 'changedByAgent', 'keepChange', 'undoChange',
     // Several servers in one session: the picker, the connection list, and the form.
     'serverPicker', 'serverNotConnected', 'connectServer', 'connectServerHint', 'connectionsTitle', 'noServers', 'forgetServer', 'forgetServerHint', 'serverName', 'serverNamePlaceholder', 'serverUrl', 'urlPlaceholder', 'authModeLabel', 'authToken', 'authPassword', 'authCookie', 'authNone', 'tokenPlaceholder', 'passwordPlaceholder', 'connect', 'save', 'cancel', 'close', 'nameFallback', 'editServer', 'editServerHint', 'editing', 'keepCurrent']
   for (const key of keys) {
@@ -403,8 +415,8 @@ await check('a read-mode cell shows its source and offers the full action row', 
   assert.equal(sources.length, 1, 'the source must be shown')
   assert.equal(textOf(sources[0]), 'print(1)', 'the highlighted source must still read as its own text')
   assert.equal(findAll(rendered, 'textarea').length, 0, 'read mode must not show a textarea')
-  const labels = findAll(rendered, 'button').map((node) => node.props.children)
-  for (const label of ['run', '↑', '↓', '⌫', '✕']) assert.ok(labels.includes(label), `missing ${label} button in ${labels.join(',')}`)
+  const labels = findAll(rendered, 'button').map((node) => node.props['aria-label'] ?? textOf(node))
+  for (const label of ['run', 'up', 'down', 'clearOutputs', 'remove']) assert.ok(labels.includes(label), `missing ${label} button in ${labels.join(',')}`)
 })
 await check('double-clicking the source starts editing', () => {
   const rendered = renderCell(page)
@@ -422,7 +434,7 @@ await check('the run button runs the cell with its own source', () => {
   const tree = notebook({ sessionId: 's1', t: (key) => key })
   const node = findComponent(tree, (props) => props.cell?.id === 'c1')
   const withRun = node.type({ ...node.props, onRun: (id, source) => { ran = { id, source } } })
-  findAll(withRun, 'button').find((button) => button.props.children === 'run').props.onClick()
+  findAll(withRun, 'button').find((button) => textOf(button) === 'run').props.onClick()
   assert.deepEqual(ran, { id: 'c1', source: 'print(1)' })
   assert.equal(rendered !== null, true)
 })
@@ -440,9 +452,9 @@ await check('delete, move and clear-output callbacks are wired to the cell id', 
     onClear: (id) => seen.push(['clear', id]),
   })
   const buttons = findAll(rendered, 'button')
-  buttons.find((button) => button.props.children === '✕').props.onClick()
-  buttons.find((button) => button.props.children === '↓').props.onClick()
-  buttons.find((button) => button.props.children === '⌫').props.onClick()
+  buttons.find((button) => button.props['aria-label'] === 'remove').props.onClick()
+  buttons.find((button) => button.props['aria-label'] === 'down').props.onClick()
+  buttons.find((button) => button.props['aria-label'] === 'clearOutputs').props.onClick()
   assert.deepEqual(seen, [['delete', 'c1'], ['move', 'c1', 1], ['clear', 'c1']])
 })
 await check('edit mode renders a textarea holding the draft', () => {
@@ -500,8 +512,8 @@ await check('move buttons are disabled at the ends of the notebook', () => {
     const node = findComponent(tree, (props) => props.cell?.id === id)
     const buttons = findAll(node.type(node.props), 'button')
     return {
-      up: buttons.find((button) => button.props.children === '↑').props.disabled,
-      down: buttons.find((button) => button.props.children === '↓').props.disabled,
+      up: buttons.find((button) => button.props['aria-label'] === 'up').props.disabled,
+      down: buttons.find((button) => button.props['aria-label'] === 'down').props.disabled,
     }
   }
   assert.deepEqual(arrows('a'), { up: true, down: false }, 'the first cell cannot move up')
@@ -1096,6 +1108,24 @@ function primedTree(extra = {}) {
   return page.component('sidebar.right.pane.tab')({ sessionId: 's1', t: (key) => key })
 }
 
+await check('toolbar icons have accessible names and the status bar counts cells', () => {
+  const fetchState = installFetch(viewOf([cellOf()]))
+  try {
+    const tree = primedTree()
+    const controls = [...findAll(tree, 'button'), ...findAll(tree, 'a')]
+    for (const name of ['exportIpynb', 'importIpynb', 'interrupt', 'restart', 'clearEvery', 'connectServerHint']) {
+      const control = controls.find(node => node.props['aria-label'] === name)
+      assert.ok(control?.props.title, name)
+      assert.equal(findAll(control, 'svg')[0].props['aria-hidden'], 'true')
+    }
+    assert.match(textOf(flatten(tree).find(node => node.props?.className === 'dshj-status')), /1 cellSingle/)
+    const cell = renderCell(page, cellOf({ durationMs: 1345 }))
+    assert.match(textOf(cell), /1\.3 s/)
+  } finally {
+    fetchState.restore()
+  }
+})
+
 await check('the picker names every notebook and marks the one on screen', () => {
   const fetchState = installFetch(viewOf([cellOf()], { revision: 94, notebook: 'Untitled', notebooks: ['main', 'Untitled'] }))
   try {
@@ -1221,6 +1251,101 @@ function serverFields(servers, options = {}) {
 
 /** The panel props every server test drives. */
 const panelProps = { sessionId: 's1', t: (key) => key }
+
+await check('an older host cannot silently run stale saved code', () => {
+  const fake = installFetch(viewOf([cellOf()]))
+  try {
+    primedTree({ notebookId: 'p1', syncMode: undefined })
+    page.slots[5] = { p1: { c1: 'print(42)' } }
+    byText(rerender(), 'runAll').props.onClick()
+    assert.equal(page.slots[1], 'restartHost')
+    assert.equal(fake.calls.some(call => call.command?.action === 'runAll'), false)
+  } finally { fake.restore() }
+})
+
+await check('Esc and reopening keep the draft, Run all carries only this page', async () => {
+  const extra = { notebookId: 'p1', notebook: 'main' }
+  const fake = installFetch(viewOf([cellOf()], extra))
+  try {
+    primedTree(extra)
+    page.slots[5] = { p1: { c1: 'print(42)' }, p2: { c1: 'other' } }
+    const props = () => findComponent(rerender(), props => props.cell?.id === 'c1').props
+    props().onCancel()
+    props().onEdit('c1', cellOf().source)
+    assert.equal(props().draft, 'print(42)')
+    await byText(rerender(), 'runAll').props.onClick()
+    const command = fake.calls.find(call => call.command?.action === 'runAll').command
+    assert.equal(command.notebookId, 'p1')
+    assert.deepEqual(command.drafts, [{ id: 'c1', source: 'print(42)', base: cellOf().source }])
+  } finally { fake.restore() }
+})
+
+await check('a rejected run keeps the local text and releases the running badge', async () => {
+  const fake = installFetch({ error: 'unavailable' })
+  try {
+    primedTree({ notebookId: 'p1' })
+    page.slots[5] = { p1: { c1: 'my draft' } }
+    const props = findComponent(rerender(), props => props.cell?.id === 'c1').props
+    await props.onRun('c1', props.draft)
+    assert.equal(page.slots[5].p1.c1, 'my draft')
+    assert.notEqual(page.slots[0].cells[0].status, 'running')
+  } finally { fake.restore() }
+})
+
+await check('a remote conflict offers only a copy and targets the visible project', async () => {
+  const remote = { root: 'data/project', server: 'http://host', status: 'conflict' }
+  const fake = installFetch(viewOf([cellOf()], { notebookId: 'p1', remote }))
+  try {
+    const tree = primedTree({ notebookId: 'p1', remote })
+    flatten(tree).find(node => node.props?.className === 'dshj-project').props.onClick()
+    const panel = rerender()
+    assert.equal(fieldOf(panel, 'projectPath').props.value, remote.root)
+    assert.equal(byText(panel, 'saveRemote'), undefined)
+    await byText(panel, 'copyRemote').props.onClick()
+    const command = fake.calls.find(call => call.command?.action === 'saveRemote').command
+    assert.equal(command.copy, true)
+    assert.equal(command.root, remote.root)
+    assert.equal(command.notebookId, 'p1')
+  } finally { fake.restore() }
+})
+
+await check('the notebook manager targets the displayed page and asks twice before deletion', async () => {
+  const extra = { notebook: 'main', notebookId: 'page1', notebooks: ['main'], closedNotebooks: ['old'] }
+  const fetchState = installFetch(viewOf([cellOf()], { revision: 99, ...extra }))
+  try {
+    const open = () => {
+      const tree = primedTree(extra)
+      assert.equal(findAll(tree, 'optgroup')[0].props.label, 'closedNotebooks')
+      findAll(tree, 'button').find(b => b.props['aria-label'] === 'manageNotebook').props.onClick()
+      return rerender()
+    }
+    fieldOf(open(), 'renameNotebook').props.onChange({ target: { value: 'results' } })
+    await byText(rerender(), 'renameNotebook').props.onClick()
+    await byText(open(), 'closeNotebook').props.onClick()
+    byText(open(), 'deleteNotebook').props.onClick()
+    const sent = () => fetchState.calls.map(call => call.command).filter(Boolean)
+    assert.equal(sent().length, 2)
+    await byText(rerender(), 'confirmNotebookDelete').props.onClick()
+    assert.deepEqual(sent().map(c => c.action), ['renameNotebook', 'closeNotebook', 'deleteNotebook'])
+    assert.equal(sent()[0].name, 'results')
+    assert.equal(sent()[2].confirm, true)
+    assert.ok(sent().every(c => c.notebookId === 'page1' && c.notebook === 'main'))
+  } finally {
+    fetchState.restore()
+  }
+})
+
+await check('a renamed page keeps drafts under its stable identifier', () => {
+  const fetchState = installFetch(viewOf([cellOf()]))
+  try {
+    primedTree({ notebook: 'results', notebookId: 'page1' })
+    page.slots[5] = { page1: { c1: 'unsaved text' } }
+    const tree = rerender()
+    assert.equal(findComponent(tree, props => props.cell?.id === 'c1').props.draft, 'unsaved text')
+  } finally {
+    fetchState.restore()
+  }
+})
 
 /** Render the panel again without discarding the hook state a click just wrote. */
 function rerender() {
@@ -1908,10 +2033,10 @@ await check('a markdown cell renders its markdown and offers Render instead of R
   assert.equal(findAll(tree, 'h1').length, 1, 'the heading must render as a heading')
   assert.equal(textOf(findAll(tree, 'strong')[0]), 'bold')
   assert.equal(findAll(tree, 'li').length, 2)
-  const labels = findAll(rendered, 'button').map((node) => node.props.children)
+  const labels = findAll(rendered, 'button').map((node) => node.props['aria-label'] ?? textOf(node))
   assert.ok(labels.includes('render'), `a markdown cell renders: ${labels.join(',')}`)
   assert.ok(!labels.includes('run'), 'it must not offer to run prose through the kernel')
-  assert.equal(labels[0], 'MD', 'the kind chip must say what the cell is')
+  assert.equal(textOf(findAll(rendered, 'button').find(button => button.props.className === 'dshj-kind')), 'MD')
 })
 await check('a markdown cell edits as plain text rather than highlighted code', () => {
   const notebook = page.component('sidebar.right.pane.tab')
@@ -1967,11 +2092,116 @@ await check('the kind chip switches a cell between code and markdown', () => {
 
 console.log('\nentry point')
 
-await check('the first mount opens the panel', () => {
+await check('the startup guard collapses only the first restored notebook, never a user-opened tab', async () => {
+  for (const kind of ['jupyter-notebook', 'files']) {
+    const fresh = loadBundle()
+    let session, notify, adopted, toggles = 0
+    const sidebarRight = {
+      mounted: { getSnapshot: () => session, subscribe: listener => { notify = listener; return () => {} } },
+      openTabs: { subscribe: listener => { adopted = listener } },
+      active: () => undefined, isExpanded: () => true, toggleExpanded: () => { toggles++ },
+    }
+    fresh.bundle.apply({ ...fresh.ctx, sidebarRight })
+    session = 'a'
+    notify()
+    await tick()
+    assert.equal(toggles, 0)
+    sidebarRight.active = () => ({ kind })
+    adopted()
+    await tick()
+    session = 'b'
+    notify()
+    await tick()
+    assert.equal(toggles, kind === 'files' ? 0 : 1)
+  }
+})
+
+await check('the left navigation targets a root panel, and running requires a confirmation', async () => {
+  const fresh = loadBundle()
+  const find = name => fresh.registered.slots.find(slot => slot.spec.name === name)
+  assert.equal(find('sidebar.panellist').spec.id, find('main').spec.key)
+  const payload = { server: 'srv', servers: [{ key: 'srv' }], specs: ['python3'], kernels: [],
+    pages: [{ name: 'Analysis', notebookId: 'id', revision: 6, session: 'session', count: 1, active: true, runnable: true }] }
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    if (options.body) calls.push(JSON.parse(options.body))
+    return { json: async () => options.body ? { ok: true } : payload }
+  }
+  const render = () => {
+    fresh.React.reset()
+    const tree = find('main').Component({ t: k => k })
+    for (const dispose of fresh.React.effects) dispose?.()
+    return tree
+  }
+  try {
+    fresh.slots[0] = payload
+    byText(render(), 'taskRun').props.onClick()
+    assert.equal(calls.length, 0)
+    byText(render(), 'cancel').props.onClick()
+    assert.equal(calls.length, 0)
+    byText(render(), 'taskRun').props.onClick()
+    await byText(render(), 'taskConfirm').props.onClick()
+    assert.deepEqual(calls, [{ server: 'srv', action: 'run', session: 'session', notebookId: 'id', revision: 6, active: true, confirm: true }])
+    assert.deepEqual(fresh.opened, [])
+  } finally { delete globalThis.fetch }
+})
+
+await check('task search follows DSH project and conversation names, and preview remains separate from opening a tab', async () => {
+  const fresh = loadBundle()
+  const page = { name: 'main', notebookId: 'book', session: 'sess', count: 2 }
+  const payload = { server: 'srv', servers: [{ key: 'srv' }], pages: [page] }
+  const summary = { title: 'Analysis' }
+  const opened = []
+  const services = {
+    sessions: { list: { getSnapshot: () => ({ byId: { sess: summary } }) } },
+    workspaces: { list: { getSnapshot: () => ({ items: [{ sessionIds: ['sess'], path: '/local/Reports' }] }) } },
+    uiWorkspace: { openSession: id => opened.push(id) },
+  }
+  fresh.ctx.get = key => services[key]
+  const main = fresh.registered.slots.find(slot => slot.spec.name === 'main')
+  const render = () => {
+    fresh.React.reset()
+    const tree = main.Component({ t: key => key, ...main.spec.inject() })
+    for (const dispose of fresh.React.effects) dispose?.()
+    return tree
+  }
+  const calls = []
+  globalThis.fetch = async (_, options) => {
+    if (options.body) calls.push(JSON.parse(options.body))
+    return { json: async () => options.body ? { ok: true } : payload }
+  }
+  try {
+    fresh.slots[0] = payload
+    const initial = render()
+    assert.ok(byText(initial, 'Reports / Analysis'))
+    const search = value => findAll(render(), 'input')[0].props.onChange({ target: { value } })
+    search('reports')
+    byText(render(), 'main').props.onClick()
+    const preview = findComponent(render(), props => props.page === page)
+    assert.equal(preview.props.owner.title, 'Analysis')
+    assert.deepEqual(opened, [])
+    assert.deepEqual(calls, [])
+    assert.deepEqual(fresh.opened, [])
+    summary.title = 'Renamed'
+    search('analysis')
+    assert.equal(byText(render(), 'main'), undefined)
+    search('renamed')
+    await byText(render(), 'Reports / Renamed').props.onClick()
+    assert.deepEqual(opened, ['sess'])
+    assert.deepEqual(fresh.opened, [])
+    fresh.ctx.sidebarRight.mounted = { getSnapshot: () => 'sess' }
+    await preview.props.navigate(true)
+    await new Promise(resolve => setTimeout(resolve, 110))
+    assert.deepEqual(calls, [{ action: 'open', server: 'srv', session: 'sess', notebookId: 'book' }])
+    assert.deepEqual(fresh.opened, ['jupyter-notebook'])
+  } finally { delete globalThis.fetch }
+})
+
+await check('the first mount leaves the panel closed', () => {
   const fresh = loadBundle()
   fresh.React.reset()
   fresh.component('conversation.input.left')({ t: (key) => key, sidebarRight: fresh.ctx.sidebarRight })
-  assert.deepEqual(fresh.opened, ['jupyter-notebook'])
+  assert.deepEqual(fresh.opened, [])
 })
 await check('a later mount does not fight the user by reopening it', () => {
   const fresh = loadBundle()
@@ -1980,18 +2210,20 @@ await check('a later mount does not fight the user by reopening it', () => {
   Button({ t: (key) => key, sidebarRight: fresh.ctx.sidebarRight })
   fresh.React.reset()
   Button({ t: (key) => key, sidebarRight: fresh.ctx.sidebarRight })
-  assert.deepEqual(fresh.opened, ['jupyter-notebook'], 'only the first mount may auto-open')
+  assert.deepEqual(fresh.opened, [], 'no mount may auto-open')
   const button = findAll(Button({ t: (key) => key, sidebarRight: fresh.ctx.sidebarRight }), 'button')[0]
   button.props.onClick()
-  assert.deepEqual(fresh.opened, ['jupyter-notebook', 'jupyter-notebook'], 'clicking must still open it')
+  assert.deepEqual(fresh.opened, ['jupyter-notebook'], 'clicking must still open it')
 })
 await check('a controller that rejects the first attempt does not crash the panel', () => {
   const fresh = loadBundle()
   let attempts = 0
   const sidebarRight = { openTab: () => { attempts += 1; if (attempts === 1) throw new Error('no session on screen') } }
   fresh.React.reset()
-  fresh.component('conversation.input.left')({ t: (key) => key, sidebarRight })
-  assert.equal(attempts, 1, 'the failed attempt is retried on a timer, not synchronously')
+  const button = fresh.component('conversation.input.left')({ t: (key) => key, sidebarRight })
+  assert.equal(attempts, 0)
+  button.props.onClick()
+  assert.equal(attempts, 1)
 })
 
 console.log(`\n${passed} passed, ${failures.length} failed`)

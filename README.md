@@ -27,7 +27,7 @@ restart. After that, a page refresh picks up panel changes.
 **1. Ask the agent.** Say "connect to `http://jupyter.example.com:9002/lab` with token XYZ" and it
 calls `jupyter_connect`. Runtime-added connections are remembered across restarts.
 
-**2. Use the panel.** `Connect…` in the notebook header opens a short form:
+**2. Use the panel.** Click the sliders icon beside the server picker to open the connection form.
 
 - **Name** (optional) — what the picker shows instead of the address;
 - **Server address** — the JupyterLab URL;
@@ -35,7 +35,8 @@ calls `jupyter_connect`. Runtime-added connections are remembered across restart
 - **Credential** — the password, the token, or the browser cookie.
 
 Each connection in the list can be `Edit`ed (rename it or replace its credential; a blank field
-keeps the stored one) or `Forget`ed. A loopback server is shown as `localhost`.
+keeps the stored one) or removed with **Forget**. If verification fails, the previous connection and
+kernel bindings remain available. A loopback server is shown as `localhost`.
 
 **3. Write it into the profile.** Add a `config:` mapping to the plugin's row in
 `$DSH_PROFILE_DIR/cordis.patch.yml`:
@@ -76,7 +77,7 @@ never reaches Jupyter. Sign in through the browser and bring its cookie along:
 
 1. Open the address in your browser and sign in as usual.
 2. DevTools → **Network** → any request to that host → **Request Headers** → copy the `Cookie:` value.
-3. In the panel: `Connect…` → address → auth mode `Proxy cookie only` (or `Password`/`Token` when
+3. In the panel, use the sliders icon → address → auth mode `Proxy cookie only` (or `Password`/`Token` when
    Jupyter itself also wants one) → paste into **Proxy cookie** → `Connect`.
 
 The cookie is stored with the connection, so a restart keeps it until the gateway session expires;
@@ -93,7 +94,7 @@ gateway is rejecting the replay — use a directly reachable address, or ask for
 | `cookie` | — | Cookie header for an SSO/access proxy. |
 | `servers` | — | Extra connections: `{url, name?, token?, password?, cookie?, kernelName?, workingDirectory?}`. |
 | `kernelName` | `python3` | Kernelspec started for a new kernel. |
-| `workingDirectory` | server root | Server-relative directory the kernel starts in. |
+| `workingDirectory` | Per session | Default project path relative to the Jupyter root. Setting it can share a directory across sessions. |
 | `requestTimeoutMs` | `20000` | Budget for one REST call. |
 | `executeTimeoutMs` | `180000` | Budget for one execution before the kernel is interrupted. |
 | `autoStartKernel` | `true` | Start a kernel on first execution. |
@@ -112,7 +113,20 @@ The agent has five tools:
 | `jupyter_notebook` | Read, add, update, delete or run a cell in the panel's notebook. An update leaves a reviewable diff. |
 | `jupyter_kernel` | List, start, restart, interrupt, shutdown or attach kernels. |
 
-The notebook panel:
+### Jupyter Manager
+
+Open Jupyter Manager in the left sidebar, select a server and search by project, conversation, notebook, file path or kernel. The list refreshes every five seconds. Click the project and conversation below a notebook name to return to its chat. Ungrouped tasks and untitled conversations show a fallback label or a short session ID.
+
+Click a notebook name or the eye icon to preview code, Markdown, tables, images and errors. Running previews refresh automatically and can jump to the executing cell. Expand the preview, page through cells or press Esc to dismiss it. Details lets you copy project and remote paths. Open notebook takes you to the editor in the original conversation.
+
+Previews read the current DSH snapshot or local mirror, exclude unsaved drafts and shorten long content. They never start a kernel, execute code or switch conversations. Refresh a synced preview to check for remote changes while keeping your DSH copy intact.
+
+- **Notebook tasks** lists open notebooks across local DSH conversations. Running a notebook selects that page and executes saved, nonempty code cells in order until an error occurs. Unsaved drafts are excluded. Stopping a run cancels subsequent cells and interrupts the shared kernel.
+- **Server kernels** lists visible kernels, including those used by other Jupyter clients. Start a standalone kernel or interrupt, restart or shut down a specific kernel. Restart and shutdown clear variables for all attached clients.
+
+### Notebook panel
+
+The notebook stays collapsed on startup. Open it with the Notebook button beside the composer.
 
 - **Cells** — add, delete, insert below, reorder, clear output; code and markdown; syntax
   highlighting in the kernel's own language.
@@ -123,17 +137,31 @@ The notebook panel:
 - **Output** — images, `text/html` (sanitized), markdown, plain text; long output folds.
 - **Agent edits** — a rewritten cell gets a `Changed` chip with a line diff; `Keep` accepts, `Undo`
   restores your version.
-- **Several notebooks per session** (up to twelve) and **several servers** — the picker switches the
-  page's server; `localhost` is shown for a loopback server.
-- **Drafts** — uncommitted text survives a page reload.
-- **Import / Export** — `.ipynb` in and out.
-- **Live** — runs the agent performs appear as `Agent` cells, and what you edit or run reaches the
-  model as context on its next step.
+- **Notebooks** — Open up to twelve per session. Use **⋯** next to **+ New** to rename, close or
+  delete the current notebook. Select a closed notebook in the picker to reopen it. Closing or
+  deleting the last open notebook opens a blank one. Confirming deletion permanently removes the
+  panel copy and its drafts. Remote files and kernels stay intact.
+- **Servers** — Choose the server for each notebook from the server picker.
+- **Drafts** — Esc and page reloads preserve drafts. Run all saves drafts on the current page before executing nonempty code cells. “Modified · not run” marks changes made since execution.
+- **Import and export** — Use the up arrow to import an `.ipynb` file and the down arrow to export the current notebook.
+- **Status** — Check the kernel and cell count at the bottom. Each cell shows its last run time when space permits.
+- **Live** — agent runs appear as `Agent` cells. Click Context sync or the queued count in the footer to preview the next message, remove an item or clear the queue. Removal leaves execution intact and cannot recall delivered messages.
+- **Context sync** — Smart (default) includes changes, code and output excerpts. Compact sends execution status and errors, which may contain code or data. Off stops automatic panel updates. The agent can still use notebook tools. Switching modes clears the queue and saves your choice for that session.
+- **Scope** — Only actions inside the DSH panel are tracked. Repeated runs of a cell are combined. The queue holds up to 8 items and the message fits within 6,000 characters. Pending items disappear on host restart.
+
+## Remote projects
+
+Click the folder in the footer to select or create a project, check save status, save now, or enter a Jupyter-relative `.ipynb` path to open a copy. All pages on the same server in one session share a kernel and project.
+
+- First save or run creates `DSH/projects/session-<id>/` with `notebooks/`, `data/raw/`, `data/processed/`, `outputs/figures/`, `outputs/reports/`, `scripts/` and `tmp/`.
+- Python kernels verify and enter the folder on first use and after a project change. Other kernels receive the path only at startup. The server needs writable Contents API access and a filesystem shared with the kernel.
+- Committed edits and completed runs automatically save the whole page including outputs to `notebooks/`. Drafts stay local. Use Save now for existing pages. Context sync controls agent notifications independently.
+- The folder panel shows the file path to open in JupyterLab. DSH checks the remote modification time before writing. Save a copy on conflict and avoid simultaneous saves from both applications. Opening a remote file makes a separate page and preserves the original.
+- A local mirror survives save failures. Retry with Save now after reconnecting. Renaming or deleting a panel page leaves existing remote files intact.
 
 ## Limitations
 
 - **The panel is a notebook, not JupyterLab.** No completion, variable inspector or debugger.
-- **Several notebooks can be open, but not managed.** None can be renamed, closed or deleted.
 - **Output support is a subset.** `application/json`, LaTeX and arbitrary MIME types show a
   placeholder; HTML is sanitized, so interactive widgets render statically.
 - **The remote server must be reachable from the harness machine.** There is no SSH tunnel or port
