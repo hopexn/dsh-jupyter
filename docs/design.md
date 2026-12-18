@@ -22,6 +22,7 @@
 
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
+| 面板内展开的选择列表（Notebook、服务器、认证、同步和内核类型） | §4.6 | `lib/client.js`：`useInlinePicker`、`pickerKeys` | `test/client.mjs` |
 | 远程终端、交互和连接释放 | [终端设计](terminal.md) §5.2 | `lib/terminal.js`: `TerminalSessions`、`TERMINAL_ROUTE`；`lib/client.js`: `TerminalPane`；`lib/terminal-ui.mjs`: `openTerminal` `closeTab` `frames`；`JupyterServerClient.wsTarget`、`KernelSocket` | `test/client.mjs` `test/terminal.mjs` |
 | 任务归属、只读预览、跳转 | §4.2 §4.6 | `lib/client.js`：`taskOwner` `useTaskStore` `TaskPreview` `previewMarkdown` `revealTask`；`lib/tasks.js`：`JupyterTasks.preview`；`lib/notebook.js`：`taskPreview` `openTask`；`lib/projects.js`：`RemoteProjects.changed` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
 | 启动不弹窗、左栏任务管理 | §4.2 §4.6 | `lib/client.js`：`OpenButton` `guardStartup` `TaskManager` `PANEL_ID`；`lib/routes.js`：`TASK_ROUTE`；`lib/tasks.js`：`JupyterTasks`；`lib/notebook.js`：`taskPages` `runTask`；`lib/runtime.js`：`taskBindings` `controlKernel` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
@@ -43,7 +44,7 @@
 | `.ipynb` 导入导出 | §4.7 | `lib/ipynb.js`: `notebookToIpynb` `ipynbToCells`；`lib/routes.js`: `DOWNLOAD_ROUTE` | `test/ipynb.mjs` `test/notebook.mjs` |
 | 全部运行 / 停止 | §2.2 | `lib/notebook.js`: `runAll` `stopRunAll` `isRunningAll` | `test/notebook.mjs` |
 | 未保存的草稿、折叠长输出 | §4.6 | `lib/client.js`: `readDrafts` `writeDrafts` `Collapsible` | `test/client.mjs` |
-| 一个会话里的多本笔记本 | §3.2 §4.1 | `lib/notebook.js`: `#desk` `newNotebook` `switchNotebook`；`lib/client.js`: `dshj-picker` `pickerKeys` `pageChoice` `draftsFor` | `test/notebook.mjs` `test/client.mjs` `test/activity.mjs` |
+| 一个会话里的多本笔记本 | §3.2 §4.1 | `lib/notebook.js`: `#desk` `newNotebook` `switchNotebook`；`lib/client.js`: `dshj-picker` `useInlinePicker` `draftsFor` | `test/notebook.mjs` `test/client.mjs` `test/activity.mjs` |
 | 手动执行、同步模式、预览与移除 | §2.3 §4.1 | `lib/activity.js`: `NotebookActivity.message` `remove` `MAX_OUTLINE` `MAX_ERROR`；`lib/notebook.js`: `syncState` `contextPage` `setSyncMode` `discardNote` `sourceHash`；`lib/routes.js`: `preview` `fresh` `Notebooks.freshKernel`；`lib/client.js`: `noteLabel` `syncMode` | `test/activity.mjs` `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 草稿批量提交、未执行标记 | §2.2 §4.6 | `lib/client.js`: `onRunAll`；`lib/notebook.js`: `runAll` `unexecuted` `executedHash` | `test/notebook.mjs` `test/client.mjs` |
 | 面板改动如何告知模型 | §2.3 | `lib/activity.js`: `NotebookActivity` `messageForNotes` `registerContextInjection` | `test/activity.mjs` |

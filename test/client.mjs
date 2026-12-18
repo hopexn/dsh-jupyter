@@ -1404,6 +1404,27 @@ function openConnections(tree) {
   return renderEditor()
 }
 
+function inlineChoices(trigger, render = rerender) {
+  trigger.props.onClick()
+  const list = flatten(render()).find(node => node.props?.className === 'dshj-pages')
+  assert.ok(list, 'the choices expand in the panel')
+  return findAll(list, 'button')
+}
+
+await check('the inline sync picker changes the mode without selecting a notebook', async () => {
+  const state = installFetch(viewOf([cellOf()]))
+  try {
+    const tree = primedTree({ syncMode: 'smart' })
+    findAll(tree, 'button').find(node => node.props.title === 'syncMode').props.onClick()
+    const picker = findAll(rerender(), 'button').find(node => node.props.value === 'smart')
+    const modes = inlineChoices(picker)
+    assert.deepEqual(modes.map(item => item.props.value), ['smart', 'compact', 'off'])
+    await modes[1].props.onClick()
+    const commands = state.calls.map(call => call.command).filter(Boolean)
+    assert.deepEqual(commands.map(cmd => [cmd.action, cmd.mode]), [['setSyncMode', 'compact']])
+  } finally { state.restore() }
+})
+
 await check('the server picker lists the connections and marks the page\'s server', () => {
   const local = serverOf({ key: 'http://127.0.0.1:9002', label: '127.0.0.1:9002', name: 'local' })
   const remote = serverOf({ key: 'http://aimax395.local:9003', label: 'aimax395.local:9003', name: 'GPU box', authMode: 'password' })
@@ -1411,7 +1432,7 @@ await check('the server picker lists the connections and marks the page\'s serve
   const fetchState = installFetch(viewOf([cellOf()], { revision: 110, ...fields }))
   try {
     const tree = primedTree(fields)
-    const picker = findAll(tree, 'select').find((node) => String(node.props.className).includes('dshj-server'))
+    const picker = findAll(tree, 'button').find((node) => String(node.props.className).includes('dshj-server'))
     assert.ok(picker !== undefined, 'the header must show which server this page runs on')
     assert.equal(picker.props.value, remote.key, 'the open notebook is the selected server')
     const toggle = tree => findAll(tree, 'button').find(node => node.props['data-tool'] === 'terminal')
@@ -1428,10 +1449,12 @@ await check('the server picker lists the connections and marks the page\'s serve
     assert.equal(pane(hidden).props.visible, false)
     toggle(hidden).props.onClick()
     assert.equal(pane(rerender()).props.visible, true)
-    assert.deepEqual(picker.props.children.map((option) => option.props.value), [local.key, remote.key])
-    assert.deepEqual(picker.props.children.map((option) => textOf(option)), ['local', 'GPU box'],
+    const options = inlineChoices(picker)
+    assert.deepEqual(options.map(option => option.props.value), [local.key, remote.key])
+    assert.deepEqual(options.map(option => option.props['aria-current']), [false, true])
+    assert.deepEqual(options.map(textOf), ['local', 'GPU box'],
       'a named connection shows its name, not the address')
-    assert.equal(picker.props['aria-label'], 'serverPicker')
+    assert.equal(picker.props['aria-label'], 'serverPicker · GPU box')
     assert.equal(picker.props.title, 'serverPicker')
     assert.notEqual(picker.props.disabled, true, 'a configured session can switch servers')
   } finally {
@@ -1445,8 +1468,8 @@ await check('choosing a server binds the page to it with one command', async () 
   const fields = serverFields([local, remote], { server: remote.key })
   const fetchState = installFetch(viewOf([cellOf()], { revision: 111, ...fields }))
   try {
-    const picker = findAll(primedTree(fields), 'select').find((node) => String(node.props.className).includes('dshj-server'))
-    await picker.props.onChange({ target: { value: local.key } })
+    const picker = findAll(primedTree(fields), 'button').find((node) => String(node.props.className).includes('dshj-server'))
+    await inlineChoices(picker).find(item => item.props.value === local.key).props.onClick()
     const sent = fetchState.calls.map((call) => call.command).filter((command) => command !== null)
     assert.equal(sent.length, 1, 'one switch, not one per render')
     assert.deepEqual(sent[0], { action: 'bindServer', server: local.key, sessionId: 's1' })
@@ -1460,10 +1483,10 @@ await check('a loopback connection is called localhost in the picker', () => {
   const fields = serverFields([local])
   const fetchState = installFetch(viewOf([cellOf()], { revision: 113, ...fields }))
   try {
-    const picker = findAll(primedTree(fields), 'select').find((node) => String(node.props.className).includes('dshj-server'))
-    assert.deepEqual(picker.props.children.map(textOf), ['localhost'],
+    const picker = findAll(primedTree(fields), 'button').find((node) => String(node.props.className).includes('dshj-server'))
+    assert.deepEqual(inlineChoices(picker).map(textOf), ['localhost'],
       'the local machine has a name; the port is only a tooltip away')
-    assert.equal(findAll(primedTree(fields), 'select').find((node) => String(node.props.className).includes('dshj-server')).props.title, 'serverPicker')
+    assert.equal(findAll(primedTree(fields), 'button').find((node) => String(node.props.className).includes('dshj-server')).props.title, 'serverPicker')
   } finally {
     fetchState.restore()
   }
@@ -1485,7 +1508,7 @@ await check('a stored connection can be edited: identity fixed, blank credential
     assert.equal(fieldOf(form, 'serverName').props.value, 'KML')
     assert.equal(fieldOf(form, 'serverUrl').props.value, 'https://kml.example/lab')
     assert.equal(fieldOf(form, 'serverUrl').props.disabled, true, 'the address is the connection identity')
-    const mode = flatten(form).find((node) => node.type === 'select' && node.props?.['aria-label'] === 'authModeLabel')
+    const mode = flatten(form).find((node) => node.type === 'button' && node.props.title === 'authModeLabel')
     assert.equal(mode.props.value, 'password', 'the stored auth mode is shown')
     assert.equal(mode.props.disabled, true)
     assert.equal(fieldOf(form, 'authPassword').props.value, '', 'the host never sends a stored secret back')
@@ -1524,10 +1547,10 @@ await check('with no server configured the picker is disabled and says so', () =
   const fetchState = installFetch(viewOf([cellOf()], { revision: 112, ...fields }))
   try {
     const tree = primedTree(fields)
-    const picker = findAll(tree, 'select').find((node) => String(node.props.className).includes('dshj-server'))
+    const picker = findAll(tree, 'button').find((node) => String(node.props.className).includes('dshj-server'))
     assert.equal(picker.props.disabled, true, 'nothing to choose yet')
     assert.equal(picker.props.value, '')
-    assert.deepEqual(picker.props.children.map(textOf), ['serverNotConnected'])
+    assert.equal(textOf(picker), 'serverNotConnected')
     assert.ok(formOf(openConnections(tree)), 'the manager can add the first server')
   } finally {
     fetchState.restore()
@@ -1541,9 +1564,9 @@ await check('a page bound to a forgotten server says so, and Run still asks the 
   const fetchState = installFetch(viewOf([cellOf()], { revision: 113, ...fields, kernel: undefined }))
   try {
     const tree = primedTree({ ...fields, kernel: undefined })
-    const picker = findAll(tree, 'select').find((node) => String(node.props.className).includes('dshj-server'))
+    const picker = findAll(tree, 'button').find((node) => String(node.props.className).includes('dshj-server'))
     assert.equal(picker.props.value, gone, 'the page keeps its key even though the server is gone')
-    assert.deepEqual(picker.props.children.map((option) => option.props.value), [gone, local.key],
+    assert.deepEqual(inlineChoices(picker).map(option => option.props.value), [gone, local.key],
       'the forgotten key still has to be representable, or the picker has no valid value')
     const row = flatten(tree).find((node) => String(node.props?.className ?? '').startsWith('dshj-kernel'))
     assert.match(row.props.className, /dshj-server-off/, 'the kernel row carries the error styling')
@@ -1604,8 +1627,8 @@ await check('the connect form posts a token, then closes', async () => {
     assert.equal(flatten(form).find((node) => node.type === 'button' && node.props.type === 'submit').props.disabled, true,
       'an empty address cannot be sent')
     // Password is the default; a token is one mode switch away.
-    const mode = flatten(form).find((node) => node.type === 'select' && node.props?.['aria-label'] === 'authModeLabel')
-    mode.props.onChange({ target: { value: 'token' } })
+    const mode = flatten(form).find((node) => node.type === 'button' && node.props.title === 'authModeLabel')
+    inlineChoices(mode, renderEditor).find(item => item.props.value === 'token').props.onClick()
     form = formOf(renderEditor())
     fieldOf(form, 'serverUrl').props.onChange({ target: { value: 'http://localhost:9003' } })
     form = formOf(renderEditor())
@@ -1739,8 +1762,8 @@ await check('cookie-only mode asks for the cookie and nothing else', async () =>
   const fetchState = installFetch(viewOf([cellOf()], { revision: 118, ...fields }))
   try {
     let tree = openConnections(primedTree(fields))
-    const mode = flatten(formOf(tree)).find((node) => node.type === 'select' && node.props?.['aria-label'] === 'authModeLabel')
-    mode.props.onChange({ target: { value: 'cookie' } })
+    const mode = flatten(formOf(tree)).find((node) => node.type === 'button' && node.props.title === 'authModeLabel')
+    inlineChoices(mode, renderEditor).find(item => item.props.value === 'cookie').props.onClick()
     tree = renderEditor()
     let form = formOf(tree)
     assert.equal(fieldOf(form, 'authToken'), undefined, 'cookie-only mode has no token field')
@@ -2167,7 +2190,7 @@ await check('the left navigation targets a root panel, and running requires a co
   const fresh = loadBundle()
   const find = name => fresh.registered.slots.find(slot => slot.spec.name === name)
   assert.equal(find('sidebar.panellist').spec.id, find('main').spec.key)
-  const payload = { server: 'srv', servers: [{ key: 'srv' }], specs: ['python3'], kernels: [],
+  const payload = { server: 'srv', servers: [{ key: 'srv' }], specs: ['python3', 'julia'], kernels: [],
     pages: [{ name: 'Analysis', notebookId: 'id', revision: 6, session: 'session', count: 1, active: true, runnable: true }] }
   const calls = []
   globalThis.fetch = async (url, options) => {
@@ -2182,6 +2205,14 @@ await check('the left navigation targets a root panel, and running requires a co
   }
   try {
     fresh.slots[0] = payload
+    const picker = title => findAll(render(), 'button').find(item => item.props.title === title)
+    const hosts = inlineChoices(picker('taskServer'), render)
+    assert.deepEqual(hosts.map(item => item.props.value), ['srv'])
+    const types = inlineChoices(picker('taskType'), render)
+    assert.deepEqual(types.map(item => item.props.value), ['python3', 'julia'])
+    types[1].props.onClick()
+    assert.equal(picker('taskType').props.value, 'julia')
+    assert.equal(calls.length, 0)
     byText(render(), 'taskRun').props.onClick()
     assert.equal(calls.length, 0)
     byText(render(), 'cancel').props.onClick()
