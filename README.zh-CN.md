@@ -101,7 +101,7 @@
 <details>
 <summary>模型工具与使用限制</summary>
 
-模型可以连接服务器（`jupyter_connect`）、查看状态（`jupyter_status`）、执行代码（`jupyter_execute`）、读写单元格（`jupyter_notebook`）和管理内核（`jupyter_kernel`）。关闭上下文同步后，模型仍可调用这些工具。
+默认提供查看状态（`jupyter_status`）、执行代码（`jupyter_execute`）、读写单元格（`jupyter_notebook`）和远程终端（`jupyter_terminal`）。需要添加服务器或管理内核时，直接告诉模型即可。模型通过 `jupyter_status` 按需启用 `jupyter_connect` 或 `jupyter_kernel`，下一步即可调用。关闭上下文同步不影响工具使用。
 
 - 自动保存需要可写的 Contents API，服务器和内核需共享文件系统。Python 内核会在切换项目时更新工作目录，其他内核只在启动时接收路径。
 - `.ipynb` 导入导出可能丢失部分内容，面板会提示。HTML 会经过清洗，交互组件仅显示静态内容。暂不支持 LaTeX、JSON 富输出、代码补全和调试。

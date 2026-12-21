@@ -28,7 +28,7 @@
 | 任务归属、只读预览、跳转 | §4.2 §4.6 | `lib/client.js`：`taskOwner` `useTaskStore` `TaskPreview` `previewMarkdown` `revealTask`；`lib/tasks.js`：`JupyterTasks.preview`；`lib/notebook.js`：`taskPreview` `openTask`；`lib/projects.js`：`RemoteProjects.changed` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
 | 启动不弹窗、左栏任务管理 | §4.2 §4.6 | `lib/client.js`：`OpenButton` `guardStartup` `TaskManager` `PANEL_ID`；`lib/routes.js`：`TASK_ROUTE`；`lib/tasks.js`：`JupyterTasks`；`lib/notebook.js`：`taskPages` `runTask`；`lib/runtime.js`：`taskBindings` `controlKernel` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
 | 远程项目目录和笔记本同步 | §3.3 §4.1 | `lib/projects.js`: `RemoteProjects` `projectPath` `prepare` `enter` `save` `open`；`lib/notebook.js`: `remoteState` `setProject` `saveRemote` `openRemote` `#scheduleSave`；`lib/runtime.js`: `projects`；`lib/client.js`: `projectForm` | `test/e2e.mjs` `test/notebook.mjs` `test/client.mjs` |
-| 工具的参数、返回值、提示语 | §2.1 | `lib/index.js`: `defineJupyterTool` `validateArguments` `connectTool` `statusTool` `executeTool` `notebookTool` `terminalTool` `kernelTool` `Notebooks.activeServer` `PROMPT_TEXT` | `test/register.mjs` |
+| 工具的参数、返回值、提示语 | §2.1 | `lib/index.js`: `defineJupyterTool` `managementTools` `validateArguments` `connectTool` `statusTool` `executeTool` `notebookTool` `terminalTool` `kernelTool` `Notebooks.activeServer` `PROMPT_TEXT` | `test/register.mjs` |
 | 模型读/改面板里的单元格 | §2.1 §4.1 | `lib/index.js`: `notebookTool`；`lib/notebook.js`: `snapshot` `runCellNow` | `test/register.mjs` `test/notebook.mjs` |
 | agent 执行如何出现在面板里 | §2.4 | `lib/notebook.js`: `beginAgentRun` `#settle` | `test/notebook.mjs` |
 | 模型改写单元格后的 diff | §3.2 §4.6 | `lib/notebook.js`: `previousSource` `revertCell`；`lib/client.js`: `diffRows` | `test/notebook.mjs` `test/client.mjs` |
@@ -108,6 +108,17 @@ DSH 宿主进程（Node，有依赖）
 同一个内核、同一个队列，但入口不同：模型走工具，人走面板。
 
 ### 2.1 模型侧：`jupyter_execute`
+
+六个工具在全局注册。`managementTools` 在 `agent/created` 和插件挂载时为每个存活 Agent
+分别设置两条 `tools.restrict`，默认只展示 status、execute、notebook、terminal。
+`jupyter_status({load:"connect"})` 或 `{load:"kernel"}` 只解除本插件在该 Agent
+上的对应限制。下一步宿主根据工具名变化生成 tool-addition。单独设置 deferLoading
+不能触发此事件。其他限制仍生效。Agent 销毁时由作用域释放限制，`agent/disposed`
+移除引用，插件卸载时主动解除剩余限制。无 Agent 作用域的注册表仍提供六个工具。
+
+load 与 probe=false 只返回本地清单，省略 reachable。在线探测和内核查询使用同一台
+当前页服务器，无页面时使用默认连接。
+
 
 ```
 index.executeTool

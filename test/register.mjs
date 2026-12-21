@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { Context, Service } from '@deepseek-ai/cordis'
+import { createScope } from '@deepseek-ai/dsh-scope'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 
 // Keep the test out of the developer's real `~/.dsh`: the notebook tool writes a mirror, and a
@@ -216,6 +217,43 @@ await check('the plugin mounts into a live runtime', async () => {
   )
   await tick()
   await tick()
+})
+await check('management tools load independently per agent and respect other restrictions', async () => {
+  const a = { id: 'a', session: { header: { id: 'a' } } }
+  const b = { id: 'b', session: { header: { id: 'b' } } }
+  const scopes = [a, b].map(agent => createScope(ctx, agent))
+  const names = agent => ctx.tools.schemas(agent).map(tool => tool.name).filter(name => name.startsWith('jupyter_')).sort()
+  const core = ['jupyter_execute', 'jupyter_notebook', 'jupyter_status', 'jupyter_terminal']
+  const load = (agent, tool) => ctx.tools.execute({
+    agent, name: 'jupyter_status', arguments: { load: tool }, callId: 'load-' + tool, signal: new AbortController().signal,
+  })
+  try {
+    for (const [i, agent] of [a, b].entries()) {
+      agent.ctx = scopes[i].ctx
+      await ctx.serial('agent/created', { agent })
+      assert.deepEqual(names(agent), core)
+    }
+    for (const tool of ['kernel', 'kernel', 'connect']) {
+      const result = await load(a, tool)
+      assert.notEqual(result.isError, true, textOf(result))
+      assert.ok(names(a).includes('jupyter_' + tool))
+      if (tool === 'kernel') assert.ok(!names(a).includes('jupyter_connect'))
+      assert.deepEqual(names(b), core)
+    }
+    const listed = await ctx.tools.execute({
+      agent: a, name: 'jupyter_kernel', arguments: { action: 'list' }, callId: 'list-loaded', signal: new AbortController().signal,
+    })
+    assert.notEqual(listed.isError, true, textOf(listed))
+    assert.match(textOf(listed), /kernel\(s\) running/)
+    b.ctx.get('tools').restrict({ deny: ['jupyter_kernel'] })
+    assert.equal((await load(b, 'kernel')).isError, true)
+    assert.deepEqual(names(b), core)
+  } finally {
+    for (const [i, agent] of [a, b].entries()) {
+      await scopes[i].dispose()
+      ctx.emit('agent/disposed', { agent })
+    }
+  }
 })
 await check('all six tools remain registered globally', () => {
   for (const name of ['jupyter_connect', 'jupyter_status', 'jupyter_execute', 'jupyter_notebook', 'jupyter_kernel', 'jupyter_terminal']) {

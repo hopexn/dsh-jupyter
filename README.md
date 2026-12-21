@@ -101,7 +101,7 @@ You can also configure multiple servers in the plugin entry in `$DSH_PROFILE_DIR
 <details>
 <summary>Agent tools and limitations</summary>
 
-The agent can connect (`jupyter_connect`), check status (`jupyter_status`), run code (`jupyter_execute`), edit cells (`jupyter_notebook`) and manage kernels (`jupyter_kernel`). These tools remain available when context sync is off.
+The agent starts with `jupyter_status`, `jupyter_execute`, `jupyter_notebook` and `jupyter_terminal`. Ask it to add a server or manage a kernel and it can use `jupyter_status` to enable `jupyter_connect` or `jupyter_kernel` for the next step. Turning off context sync leaves tool access unchanged.
 
 - Remote saves require writable Contents API access and a filesystem shared with the kernel. Python kernels change directories when you switch projects. Other kernels receive the path only at startup.
 - Importing or exporting `.ipynb` may drop content. The panel reports losses. HTML is sanitized and widgets render statically. LaTeX and JSON rich output, code completion and debugging are unavailable.
