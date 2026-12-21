@@ -43,3 +43,19 @@ JUPYTER_TEST_TOKEN 或 JUPYTER_TEST_PASSWORD，执行 `node test/terminal.mjs`�
 测试通过注册的路由创建独立终端、验证输入与重连、拒绝旧连接的删除请求，最后结束终端。
 此测试独立于常规 E2E，未启用终端的部署仍可运行笔记本套件。
 浏览器回归覆盖多标签、Ctrl+C、刷新重连、调整窗口后检查 `stty size` 和关闭前后台标签。
+
+## Agent 工具
+
+`terminalTool` 按显式地址、当前页、默认服务器的顺序选连接。`TerminalSessions.agent`
+用 DSH 会话、服务器键和终端名定位 `AgentTerminal`，只接管 POST 新建的 Shell。
+面板可独立挂接。连接失效或卸载时释放 socket，不按可能复用的名称自动重连。
+只有显式 close 才 DELETE。每个 Shell 同时只允许一个待完成命令。
+
+`quoteCommand` 限制原文 3000 字节、引用后 3800 字节，拒绝制表和终端控制输入。
+POSIX Shell 的 eval 保留目录和变量。随机分隔符通过 printf 生成，避免回显或历史重放
+被当作结果。只保留最近一次命令末尾 32000 个 UTF-16 码元。命令运行期间的共享输出
+也会进入工具结果。exec 默认等 10 秒，read 默认立即返回，waitMs 上限 30 秒。
+取消等待不重发命令。Ctrl+C 可能跳过结束标记，此时只报告 interrupt_sent，保留忙状态。
+
+在临时 POSIX 服务器上运行 `test/terminal.mjs`，再加 `JUPYTER_TEST_TERMINAL=1`
+运行 `test/register.mjs` 验证真实 DSH 注册表中的命令与结果。

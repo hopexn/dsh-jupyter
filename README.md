@@ -39,8 +39,16 @@ Pages on the same server in one conversation share a kernel and project director
 Click **`>_`** at the bottom left to open the first terminal or create one if none exist. Click **+** for another shell. Drag the divider to resize the pane.
 
 - **Hide** keeps the connection open and output flowing. After a reload, reconnect to resume. Earlier output may be incomplete.
-- **× immediately ends the remote shell** for everyone sharing it. The plugin keeps terminal input and output out of the agent conversation.
+- **× immediately ends the remote shell** for everyone sharing it. The panel does not automatically sync terminal content. During an agent command, output from the shared shell goes back to the conversation.
 - The server must enable Jupyter terminals and allow WebSocket connections. The shell environment and working directory may differ from the kernel’s.
+
+### Ask the agent to run remote commands
+
+Try “List connected Jupyter servers”, then “Run `pwd` and `nvidia-smi` on the GPU server and keep the shell open.” The agent uses `jupyter_status` to find addresses and `jupyter_terminal` to run commands. The current notebook connection takes precedence over the default server.
+
+- `list` shows terminals. Use `create` or `exec` without a name to start one. Reuse the server and name to keep the directory and environment. The agent can control only live terminals it created in this conversation.
+- Use `exec` for noninteractive commands in a POSIX-compatible shell. Commands continue after the default 10-second wait. Use `read` for the latest output tail and exit code. The `interrupt` action sends Ctrl+C. If completion is uncertain, inspect the panel or use `close` to end the shell.
+- Refresh the terminal list on that server and select the name to watch or take over. Avoid simultaneous input and secrets in shared terminals. After a disconnect or restart, the shell may still be running. You can close it from the panel.
 
 ### Jupyter Manager
 

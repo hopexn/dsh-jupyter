@@ -23,11 +23,12 @@
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
 | 面板内展开的选择列表（Notebook、服务器、认证、同步和内核类型） | §4.6 | `lib/client.js`：`useInlinePicker`、`pickerKeys` | `test/client.mjs` |
+| Agent 远程 Shell | [终端设计](terminal.md) | `lib/index.js`: `terminalTool`；`lib/terminal.js`: `TerminalSessions.agent`；`lib/agent-terminal.js`: `AgentTerminal`、`quoteCommand`、`limit` | `test/register.mjs` `test/terminal.mjs` |
 | 远程终端、交互和连接释放 | [终端设计](terminal.md) §5.2 | `lib/terminal.js`: `TerminalSessions`、`TERMINAL_ROUTE`；`lib/client.js`: `TerminalPane`；`lib/terminal-ui.mjs`: `openTerminal` `closeTab` `frames`；`JupyterServerClient.wsTarget`、`KernelSocket` | `test/client.mjs` `test/terminal.mjs` |
 | 任务归属、只读预览、跳转 | §4.2 §4.6 | `lib/client.js`：`taskOwner` `useTaskStore` `TaskPreview` `previewMarkdown` `revealTask`；`lib/tasks.js`：`JupyterTasks.preview`；`lib/notebook.js`：`taskPreview` `openTask`；`lib/projects.js`：`RemoteProjects.changed` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
 | 启动不弹窗、左栏任务管理 | §4.2 §4.6 | `lib/client.js`：`OpenButton` `guardStartup` `TaskManager` `PANEL_ID`；`lib/routes.js`：`TASK_ROUTE`；`lib/tasks.js`：`JupyterTasks`；`lib/notebook.js`：`taskPages` `runTask`；`lib/runtime.js`：`taskBindings` `controlKernel` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
 | 远程项目目录和笔记本同步 | §3.3 §4.1 | `lib/projects.js`: `RemoteProjects` `projectPath` `prepare` `enter` `save` `open`；`lib/notebook.js`: `remoteState` `setProject` `saveRemote` `openRemote` `#scheduleSave`；`lib/runtime.js`: `projects`；`lib/client.js`: `projectForm` | `test/e2e.mjs` `test/notebook.mjs` `test/client.mjs` |
-| 工具的参数、返回值、提示语 | §2.1 | `lib/index.js`: `defineJupyterTool` `validateArguments` `connectTool` `statusTool` `executeTool` `notebookTool` `kernelTool` `Notebooks.activeServer` `PROMPT_TEXT` | `test/register.mjs` |
+| 工具的参数、返回值、提示语 | §2.1 | `lib/index.js`: `defineJupyterTool` `validateArguments` `connectTool` `statusTool` `executeTool` `notebookTool` `terminalTool` `kernelTool` `Notebooks.activeServer` `PROMPT_TEXT` | `test/register.mjs` |
 | 模型读/改面板里的单元格 | §2.1 §4.1 | `lib/index.js`: `notebookTool`；`lib/notebook.js`: `snapshot` `runCellNow` | `test/register.mjs` `test/notebook.mjs` |
 | agent 执行如何出现在面板里 | §2.4 | `lib/notebook.js`: `beginAgentRun` `#settle` | `test/notebook.mjs` |
 | 模型改写单元格后的 diff | §3.2 §4.6 | `lib/notebook.js`: `previousSource` `revertCell`；`lib/client.js`: `diffRows` | `test/notebook.mjs` `test/client.mjs` |
@@ -679,7 +680,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 
 | 文件 | 职责 | 关键导出 |
 | --- | --- | --- |
-| `lib/index.js` | Cordis 插件：Config、系统提示、五个工具、接线 | `apply` `Config` |
+| `lib/index.js` | Cordis 插件：Config、系统提示、六个工具、接线 | `apply` `Config` |
 | `lib/connections.js` | 服务器注册表：键、名称、凭据、describe 列表、`servers.json` 持久化 | `ServerRegistry` `ServerLink` `serverKey` `serverLabel` `normalizeServerSettings` |
 | `lib/runtime.js` | 每服务器每会话的内核状态：绑定、重连、镜像 | `JupyterRuntime` `normalizeSettings`（兼容 re-export） |
 | `lib/server.js` | REST 客户端：URL、token/密码/**代理 cookie** 认证、XSRF、cookie 罐 | `JupyterServerClient` `normalizeJupyterUrl` `JupyterError` |

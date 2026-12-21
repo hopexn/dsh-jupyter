@@ -217,10 +217,27 @@ await check('the plugin mounts into a live runtime', async () => {
   await tick()
   await tick()
 })
-await check('all five tools are visible to the model', () => {
-  for (const name of ['jupyter_connect', 'jupyter_status', 'jupyter_execute', 'jupyter_notebook', 'jupyter_kernel']) {
+await check('all six tools remain registered globally', () => {
+  for (const name of ['jupyter_connect', 'jupyter_status', 'jupyter_execute', 'jupyter_notebook', 'jupyter_kernel', 'jupyter_terminal']) {
     assert.notEqual(ctx.tools.get(name), undefined, `${name} was not registered`)
   }
+})
+await check('terminal tool validates its action and resolves the requested server', async () => {
+  const invalid = await callTool(ctx, 'jupyter_terminal', { action: 'other' })
+  assert.equal(invalid.isError, true)
+  if (!process.env.JUPYTER_TEST_TERMINAL) return
+  const run = async args => {
+    const result = await callTool(ctx, 'jupyter_terminal', { server: URL_UNDER_TEST, ...args })
+    assert.notEqual(result.isError, true, textOf(result))
+    return JSON.parse(textOf(result))
+  }
+  const { name } = await run({ action: 'create' })
+  try {
+    assert.ok((await run({ action: 'list' })).owned.includes(name))
+    const result = await run({ action: 'exec', name, command: 'echo registered' })
+    assert.equal(result.exitCode, 0)
+    assert.equal(result.output.trim(), 'registered')
+  } finally { await run({ action: 'close', name }) }
 })
 await check('the execute tool exposes its parameters and hides its timeout budget', () => {
   const schemas = ctx.tools.schemas()
