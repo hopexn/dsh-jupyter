@@ -49,6 +49,8 @@ History stays on this machine. Each cell retains up to five runs within a 1 MiB 
 
 Click an output image to enlarge it. Use the toolbar or `+` and `-` to zoom, `0` to fit and `Esc` to close. Click **Pin image**, rerun the cell and pin the new plot. Click the pin at the bottom to compare them. You can also pin an image from history.
 
+On supported Harness versions, right-click a stored image or use **Image actions** to copy or download it. Open an image in a task preview to see it full size.
+
 Pin up to four distinct static images across pages in the same conversation. Pins survive reloads in this tab. A chart may become unavailable if its image leaves the cache.
 
 ### Use variables from JupyterLab

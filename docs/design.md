@@ -22,6 +22,7 @@
 
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
+| DSH 组件、Factory 插槽及旧版回退 | §4.4 §4.6 | `lib/client.js`：`ui` `UIBoundary` `optionalUI` `factorySlot` `control` `textInput` `HOST_ICONS` `stateDot` `confirmation` `successToast` `writeClipboard` `OutputImage` `codeLabels` `codeView` `diffView` `HOST_DIFF_CHARS` `VariableDetail` | `test/client.mjs` |
 | 表格分页、排序、筛选与传输限制 | §2.1 §4.2 §4.6 | `lib/table.js`：`tableQuery` `readTable` `TABLE` `MAX_SCAN` `MAX_ROWS` `MAX_COLUMNS` `MAX_TABLE_CHARS`；`lib/client.js`：`DataGrid` `gridTSV` | `test/client.mjs` `test/e2e.mjs` |
 | 图形化变量浏览器、DataFrame 表格 | §2.1 §4.2 §4.6 | `lib/client.js`：`VariableBrowser` `DataGrid` `Notebook` `inspectionMessage` `InspectionPane` `VariableDetail` `showInspector` `openTable`；`lib/routes.js`：`registerNotebookRoutes`；`lib/index.js`：`apply` 注入 `inspectVariables`；`lib/runtime.js`：`JupyterRuntime.variables`；`lib/variables.js`：`variableQuery` `readVariables` `INSPECT` `COMMON` `requireVariableName` `requireSearch` `probeExpression` `readProbe` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
 | 当前页 Python 单元格依赖与受影响的下游 | §4.6 | `lib/client.js`：`analyzeDependencies` `dependencyStatements` `pythonNames` `DEPENDENCY_LIMITS` `DependencyPanel` `selectDependency` `Cell` `Notebook` | `test/client.mjs` |
@@ -31,7 +32,7 @@
 | Agent 按需查看 Python 变量和对象 | §2.1 | `lib/index.js`：`notebookTool`；`lib/variables.js`：`variableQuery` `readVariables` `INSPECT` `MAX_CHARS` `MAX_COUNT`；`JupyterRuntime.variables`；`KernelConnection.busy` `#pending` `execute` | `test/register.mjs` `test/e2e.mjs` `test/transport.mjs` |
 | 按 JupyterLab 文件选择已有内核、保留原工作目录 | §3.1 §4.1 §4.6 | `lib/client.js`：`kernelSelector` `loadKernels` `confirmKernel`；`Notebooks.command` `kernelChanged`；`lib/runtime.js`：`notebookPaths` `sharedKernel` `#changeBinding` `#changing` `isSharedPath` `ensureKernel`；`JupyterTasks.list`；`lib/index.js` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 主动引用单元格、输出与错误 | §2.3 §4.6 | `lib/client.js`：`Cell` `onReference` `REF_LABEL` `noteLabel`；`lib/notebook.js`：`#referenceCell` `runContext` `cellView`；`lib/activity.js`：`NotebookActivity.record` `forget` `referenceSource` `referenceNote` | `test/notebook.mjs` `test/activity.mjs` `test/client.mjs` |
-| 面板内展开的选择列表（Notebook、服务器、认证、同步和内核类型） | §4.6 | `lib/client.js`：`useInlinePicker`、`pickerKeys` | `test/client.mjs` |
+| 面板内展开的选择列表（Notebook、服务器、同步、内核类型与认证回退） | §4.6 | `lib/client.js`：`useInlinePicker`、`pickerKeys` | `test/client.mjs` |
 | Agent 远程 Shell | [终端设计](terminal.md) | `lib/index.js`: `terminalTool`；`lib/terminal.js`: `TerminalSessions.agent`；`lib/agent-terminal.js`: `AgentTerminal`、`quoteCommand`、`limit` | `test/register.mjs` `test/terminal.mjs` |
 | 远程终端、交互和连接释放 | [终端设计](terminal.md) §5.2 | `lib/terminal.js`: `TerminalSessions`、`TERMINAL_ROUTE`；`lib/client.js`: `TerminalPane`；`lib/terminal-ui.mjs`: `openTerminal` `closeTab` `frames`；`JupyterServerClient.wsTarget`、`KernelSocket` | `test/client.mjs` `test/terminal.mjs` |
 | 任务归属、只读预览、跳转 | §4.2 §4.6 | `lib/client.js`：`taskOwner` `useTaskStore` `TaskPreview` `previewMarkdown` `revealTask`；`lib/tasks.js`：`JupyterTasks.preview`；`lib/notebook.js`：`taskPreview` `openTask`；`lib/projects.js`：`RemoteProjects.changed` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
@@ -105,8 +106,8 @@ DSH 宿主进程（Node，有依赖）
    不能指望 `/asset/<name>` 这种子路径（会 404）。
 2. **Jupyter 校验 `Host` 头。** 出站请求必须经过 `transport.js`，内核通道必须经过
    `websocket.js`；换成 `fetch` / 内置 `WebSocket` 会同时丢掉自定义解析器和正确的 `Host`。
-3. **浏览器半边没有构建步骤**，只能 `require('react')`。所以高亮、Markdown、清洗全部手写，
-   没有 parser、没有 highlight.js、没有 marked。终端单独加载随包分发的 xterm.js，见[终端设计](terminal.md)。
+3. **浏览器半边没有构建步骤**，只依赖宿主 React。DSH UI 组件按能力选用（§4.6），缺失时回退。
+   HTML 始终在本地清洗。终端单独加载随包分发的 xterm.js，见[终端设计](terminal.md)。
 
 还有一条约定：**宿主半边改动要重启 DeepSeek Harness 才生效**（模块按 URL 缓存）；浏览器半边
 刷新页面即可。调试时先确认自己在改哪一半。
@@ -478,7 +479,9 @@ HTML 的两个决定：
 
 ### 4.4 高亮与 Markdown
 
-- **高亮是分词器，不是解析器**（`tokenize(source, language)`）。一次全局正则，分组按优先级：
+- `codeView` 在只读格和任务预览中优先用 DSH `CodeBlock`，单元格隐藏重复工具栏。空格、未知语言、编辑器和旧宿主继续走本地路径。
+- `diffView` 只在打开时渲染。新旧源码合计不超过 `HOST_DIFF_CHARS = 8192` 个 UTF-16 码元且不超过 `DIFF_MAX_ROWS = 400` 行才用 `DiffBlock`。更大改动使用有界的 `diffRows`。保留、撤销仍由格子发宿主命令。
+- **本地高亮是分词器**（`tokenize(source, language)`）。一次全局正则，分组按优先级：
   注释 → 字符串 → 数字 → 标识符 → 运算符（Python 还有行首 magic 与装饰器）。它不会把字符串里的
   `#` 当注释，这是唯一真正要紧的正确性；不处理 f-string 内部表达式、不处理括号深度。
 - **语言来自内核，不来自笔记本。** `languageFor(kernel)` 把 kernelspec 名映射到
@@ -498,7 +501,8 @@ HTML 的两个决定：
 - **手动改文本就要自己放回光标。** 这些键不经过浏览器的默认插入，所以 `edit(next, start, end)`
   把目标位置记在 `pendingCaret`，由 `[draft]` 的 effect 在 React 写完新文本后调用
   `setSelectionRange`——在 handler 里设置会被随后的受控渲染覆盖。
-- **Markdown 也是手写的**（`Markdown` / `mdBlocks` / `mdInline`）：块结构逐行（标题、围栏代码、
+- `Markdown` 优先走 `MarkdownText` 并开启 `omitHtml`。带显式链接、引用定义、图片等语法的文档继续走本地 URL 白名单。任务预览先用 `previewMarkdown` 去除图片标记。内核 HTML 始终由 `HtmlOutput` 清洗隔离。
+- **本地 Markdown**（`mdBlocks` / `mdInline`）按行解析块结构（标题、围栏代码、
   列表含嵌套、表格、引用、分隔线），行内一条正则（代码、加粗、斜体、删除线、链接、图片、
   裸 URL）。所有节点走 `createElement`，从不拼 HTML 字符串。代码围栏复用同一套 Python 高亮
   （围栏自带语言标记，与内核无关）。
@@ -511,6 +515,11 @@ HTML 的两个决定：
 dataUrl}`），客户端两种都认。
 
 ### 4.6 客户端
+
+- 以 DSH 0.3.0-rc.4 为验证版本。`factorySlot` 优先使用插槽传入的 `renderFactorySlot`，用于长输出展开按钮（`conversation.session.panel.fold`）、任务预览图库（`conversation.images.content`）、图片菜单（`contextMenu.button`）与成功提示（`workspace.toast.content`）。不要求插件声明新的硬依赖。
+- `OutputImage` 用 `useContextMenu` 绑定右键与键盘。仅将通过路径检查的同源资产按页面基址展开后交给宿主。内联图片不传给菜单或图库。Notebook 内的放大、固定和对比仍由 `ChartWorkspace` 接管。
+- `ui` 尝试一次加载 `@deepseek-ai/dsh-client-ui-primitives/client`。这是内部接口，宿主升级时要复测。`optionalUI` 对缺失组件直接走本地实现，`UIBoundary` 隔离渲染异常。按钮、输入、图标、状态、确认与提示集中适配。复制优先 `writeClipboard`，失败再用浏览器 API，表格保留手动复制路径。
+- `VariableDetail` 仅对 Python 容器的有限样本使用 `JsonTree`，字典保留键值对数组以免覆盖同名截断键。DataFrame 继续用 `DataGrid`。
 
 - `InspectionPane` 可拖动或用方向键调节高度。变量、依赖与终端互斥显示，收起终端保留连接。换页或切换服务器时清空面板选择。
 - `VariableBrowser` 仅在展开且存在可用内核时挂载，按会话、页面、服务器、内核与打开次数隔离请求，忽略卸载后的响应。列表仅取元数据，选中后才挂载 `VariableDetail` 或 `DataGrid`。仅对同服务器和内核上成功运行、未改动且源码为单个标识符的 HTML 表格输出提供实时入口。执行期间卸载检查结果，结束后若面板仍开着只重读列表。
@@ -576,12 +585,12 @@ dataUrl}`），客户端两种都认。
 - **换页在工具栏上，只有一个控件。** `dshj-picker` 列出 `view.notebooks`，选中的是 `view.notebook`，已关闭的页放在单独的选项组。
   `+ 新建` 发 `newNotebook` 并让宿主起名字。笔记本的名字只在这里出现，别处再显示一遍就是重复。
 - **服务器有两个控件：选择器与管理入口。** 选择器（`dshj-server`）的值是 `view.server`，选项是
-  `view.servers` 的 label，改它就是 `bindServer`；没有连接时禁用并显示「未连接」。右侧滑杆图标
+  `view.servers` 的 label，改它就是 `bindServer`；没有连接时禁用并显示「未连接」。右侧设置图标
   经 `layout.selectPanel(PANEL_ID)` 打开「Jupyter 管理」的服务器列表和添加表单（地址、认证方式、
   名称、凭据、可选的**代理 Cookie** 多行框，用于 SSO/访问代理）。认证方式有三项：
   `password`（默认，大多数部署的常见情况）/ `token` / `cookie`（仅代理 Cookie，不发 token/密码）。
   **没有用户名字段**：Jupyter 忽略它，问了只是多一行；协议里的 `username` 保留给配置/工具。
-  表单是两列带标签的网格（地址与 Cookie 独占整行），不是一排只有 placeholder 的输入框。
+  表单按单列排列，认证方式优先用分段选择器，缺失时回退到面板内展开的选择列表。
   连接列表每行显示名称 + 地址（第二行小字）+ 认证方式 chip + `编辑` + `移除`，同一行不再重复地址。
   回环地址（`localhost`/`127.0.0.1`/`[::1]`）没有自定义名称时显示 `localhost`：选择器是扫一眼读的，
   一串 IP 不如这个词。表单是唯一存在凭据的地方：只进 `connectServer` 的 POST body，
@@ -597,8 +606,7 @@ dataUrl}`），客户端两种都认。
   单元格照常可读可改，`运行` 照常发命令——宿主那句「没有这个已连接的服务器」才是真正有用的信息，
   客户端不该替它回退到别的服务器上。
 - **长输出默认折叠**：纯文本超过 24 行或 4000 字符、HTML 超过 2000 字符时加一层
-  `Collapsible`（`data-open` + 一行渐变），展开状态留在组件本地。`useState` 在早退分支之前
-  调用，所以输出在运行中越过阈值时组件不会重挂、已展开的不会被折回去。
+  `Collapsible`（`data-open` + 一行渐变），展开状态留在组件本地。`useState` 始终调用，所以输出在运行中越过阈值时组件不会重挂、已展开的不会被折回去。
 - **`+` 是插入点。** 每一格的工具栏都有 `addCell` + `afterId`：分析是自上而下读的，新想法
   通常属于刚刚触发它的那一格的正下方，而不是整本的末尾。
 - **模型改写单元格是可见的。** `jupyter_notebook update` 换掉一段用户写的代码时，面板头部多一个

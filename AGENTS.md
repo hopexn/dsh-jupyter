@@ -75,8 +75,9 @@ websocket/kernel/notebook/ipynb/assets/routes`）改完要**重启 DeepSeek Harn
 下面 13 条只针对根目录的 DSH 插件；`jupyterlab/` 的约束在
 [`jupyterlab/AGENTS.md`](jupyterlab/AGENTS.md)，两套不要混用。
 
-1. **不引入依赖，不引入构建步骤。** 唯一例外是终端随包分发的 xterm.js 与 FitAddon，升级保留许可证，见 `docs/terminal.md`。 客户端只能 `require('react')`，没有 JSX、没有 npm 包、
-   没有 bundler。高亮、Markdown、HTML 清洗都是手写的，这是有意的。
+1. **不引入依赖，不引入构建步骤。** 终端随包分发 xterm.js 与 FitAddon，升级保留许可证，见 `docs/terminal.md`。客户端只硬依赖 `require('react')`，没有 JSX、npm 包或 bundler。
+   优先用宿主插槽。允许集中可选加载 `@deepseek-ai/dsh-client-ui-primitives/client`，逐项保留回退，
+   覆盖宿主组件可用和缺失两条路径。HTML 清洗、编辑器和输出预算仍由插件负责。
 2. **访问 Jupyter 只能走 `lib/transport.js` 和 `lib/websocket.js`。** 换成 `fetch` 或内置
    `WebSocket` 会同时丢掉 DNS 缓存和正确的 `Host`：前者让每次请求多 5 秒，后者换来 403。
 3. **面板路由只能注册精确路径。** `connection.fetch` 是精确匹配表，参数必须走 query；

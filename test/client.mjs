@@ -101,6 +101,7 @@ function makeReact(slots) {
   const effects = []
   return {
     effects,
+    Component: class {},
     reset() { index = 0; effects.length = 0 },
     createElement(type, props, ...children) {
       return { type, props: { ...(props ?? {}), children: children.length <= 1 ? children[0] : children } }
@@ -129,7 +130,7 @@ const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'
  * Materialize the bundle exactly as a page load does, with its own module instance.
  * @returns The materialized exports plus everything its `apply` registered.
  */
-function loadBundle() {
+function loadBundle(ui) {
   const head = installDom()
   let registration
   globalThis.window = { __ModuleLoader__: { load: (spec) => { registration = spec } } }
@@ -141,6 +142,7 @@ function loadBundle() {
   const React = makeReact(slots)
   const bundle = registration.factory((name) => {
     if (name === 'react') return React
+    if (ui && name === '@deepseek-ai/dsh-client-ui-primitives/client') return ui
     throw new Error(`the bundle required "${name}", which is not in the page's module table`)
   })
   const registered = { locales: [], tabTypes: [], slots: [], effects: [] }
@@ -303,7 +305,8 @@ await check('it registers both dictionaries with every key the UI asks for', () 
   assert.deepEqual(Object.keys(page.registered.locales[0].dicts).sort(), ['en', 'zh'])
   const english = page.registered.locales[0].dicts.en
   const chinese = page.registered.locales[0].dicts.zh
-  const keys = ['title', 'cellCount', 'cellSingle', 'open', 'openLabel', 'addCell', 'run', 'runHint', 'remove', 'up', 'down', 'done', 'restart', 'interrupt', 'clearOutputs', 'loading', 'retry', 'noKernel', 'running', 'placeholder', 'notesTitle', 'discardNotes', 'agent', 'agentCell', 'runAll', 'runAllHint', 'stopRunAll', 'stopRunAllHint', 'exportIpynb', 'exportHint', 'importIpynb', 'importHint', 'importBad', 'insertBelow', 'showMore', 'showLess', 'dismiss', 'cellLabel', 'outputLabel', 'toCode', 'toMarkdown', 'editorHint', 'changed', 'changedByAgent', 'keepChange', 'undoChange',
+  const keys = ['wrap', 'unwrap', 'footnotes', 'imageActions', 'taskSuccess', 'copyValue', 'copyPath', 'copyPretty', 'copyCompact',
+    'title', 'cellCount', 'cellSingle', 'open', 'openLabel', 'addCell', 'run', 'runHint', 'remove', 'up', 'down', 'done', 'restart', 'interrupt', 'clearOutputs', 'loading', 'retry', 'noKernel', 'running', 'placeholder', 'notesTitle', 'discardNotes', 'agent', 'agentCell', 'runAll', 'runAllHint', 'stopRunAll', 'stopRunAllHint', 'exportIpynb', 'exportHint', 'importIpynb', 'importHint', 'importBad', 'insertBelow', 'showMore', 'showLess', 'dismiss', 'cellLabel', 'outputLabel', 'toCode', 'toMarkdown', 'editorHint', 'changed', 'changedByAgent', 'keepChange', 'undoChange',
     'refSource', 'refOutput', 'refError', 'refSave', 'refHint', 'refQueue', 'refQueued', 'refHelp',
     'refShort', 'refFull', 'kernelProject',
     'runQueued', 'runPrep', 'runActive', 'runDone', 'runWait', 'runDuration', 'runFrom', 'runHere',
@@ -3125,6 +3128,113 @@ await check('a controller that rejects the first attempt does not crash the pane
   assert.equal(attempts, 0)
   button.props.onClick()
   assert.equal(attempts, 1)
+})
+
+console.log('\noptional DSH UI')
+
+await check('a partial host can supply just the toolbar, with a per-control error fallback', () => {
+  const ui = { Button() {}, Tooltip() {}, IconPlayOutlineRegular() {} }
+  const fresh = loadBundle(ui)
+  let ran
+  const tree = renderCellIn(fresh, cellOf(), { props: { onRun: (...args) => { ran = args } } })
+  const run = findAll(tree, ui.Button).find(node => node.props.variant === 'primary')
+  assert.equal(findAll(run, ui.IconPlayOutlineRegular).length, 1)
+  assert.ok(findAll(tree, ui.Tooltip).some(node => node.props.label === 'runHint'))
+  assert.ok(findAll(tree, 'pre').some(node => node.props.className === 'dshj-source'))
+  const wrapper = findComponent(tree, props => props.children?.props?.label === 'runHint')
+  const boundary = new wrapper.type()
+  boundary.props = wrapper.props
+  boundary.state = wrapper.type.getDerivedStateFromError(new Error('incompatible host'))
+  const local = boundary.render()
+  assert.equal(local.type, 'button')
+  assert.equal(local.props.title, 'runHint')
+  local.props.onClick()
+  assert.deepEqual(ran, ['c1', 'print(1)'])
+})
+
+await check('host code and diff cards keep editing, kernel language, undo and large-diff guards', () => {
+  const ui = { CodeBlock() {}, DiffBlock() {} }
+  const fresh = loadBundle(ui)
+  const cell = cellOf({ previousSource: 'print(0)' })
+  let reverted, edited
+  const tree = renderCellIn(fresh, cell, {
+    view: { kernel: { name: 'ir' } },
+    props: { diffOpen: true, onRevertDiff: id => { reverted = id }, onEdit: id => { edited = id } },
+  })
+  assert.equal(findAll(tree, ui.CodeBlock)[0].props.lang, 'r')
+  const [{ props: { diffs } }] = findAll(tree, ui.DiffBlock)
+  assert.deepEqual([diffs[0].oldText, diffs[0].newText], [cell.previousSource, cell.source])
+  flatten(tree).find(node => node.props?.className === 'dshj-code').props.onDoubleClick()
+  byText(tree, 'undoChange').props.onClick()
+  assert.equal(reverted, cell.id)
+  assert.equal(edited, cell.id)
+  assert.equal(findAll(renderEditing(fresh), ui.CodeBlock).length, 0)
+  const unknown = renderCellIn(fresh, cell, { view: { kernel: { name: 'scala' } } })
+  assert.equal(findAll(unknown, ui.CodeBlock).length, 0)
+  assert.equal(findAll(unknown, ui.DiffBlock).length, 0)
+  const large = renderCellIn(fresh, cellOf({ previousSource: 'x\n'.repeat(500) }), { props: { diffOpen: true } })
+  assert.equal(findAll(large, ui.DiffBlock).length, 0)
+  assert.ok(findAll(large, 'div').some(node => node.props.className === 'dshj-diff-body'))
+})
+
+await check('host Markdown receives ordinary documents while URL filtering stays local', () => {
+  const ui = { MarkdownText() {} }
+  const fresh = loadBundle(ui)
+  const render = source => {
+    const node = findComponent(renderCell(fresh, cellOf({ kind: 'markdown', source })), p => p.source === source)
+    return node.type(node.props)
+  }
+  assert.equal(findAll(render('## Example\n$x^2$'), ui.MarkdownText)[0].props.omitHtml, true)
+  for (const bad of ['[bad](javascript:alert(1))', '![a](data:text/html,abc)', '<file:///tmp/a>']) {
+    const result = render(bad)
+    assert.equal(findAll(result, ui.MarkdownText).length, 0)
+    assert.equal(findAll(result, 'img').length + findAll(result, 'a').length, 0)
+  }
+})
+
+await check('only validated stored images reach DSH menus and preview galleries under a path prefix', () => {
+  const fresh = loadBundle()
+  document.baseURI = 'https://example.test/prefix/'
+  const calls = []
+  const renderFactorySlot = (name, props, { fallback }) => { calls.push({ name, props }); return fallback }
+  const url = 'api/jupyterlab/asset?name=12345678901234567890.png'
+  const image = value => {
+    const cell = renderCell(fresh, cellOf({ outputs: [{ type: 'image', url: value }] }), { renderFactorySlot })
+    return findComponent(cell, p => !!p.output)
+  }
+  const node = image(url)
+  const full = node.type({ ...node.props, useContextMenu: false })
+  assert.ok(findAll(full, 'img').length)
+  assert.ok(findAll(full, 'button').some(button => button.props.className === 'dshj-open-chart'))
+  assert.equal(calls[0].name, 'contextMenu.button')
+  assert.equal(calls[0].props.target.value.url, document.baseURI + url)
+  node.type({ ...node.props, preview: true })
+  assert.equal(calls[1].name, 'conversation.images.content')
+  assert.equal(calls[1].props.images[0].preview.url, document.baseURI + url)
+  for (const value of ['https://other.test/file.png', 'data:image/png;base64,YQ==']) {
+    const other = image(value)
+    other.type(other.props)
+  }
+  assert.equal(calls.length, 2)
+})
+
+await check('the fold Factory toggles the local output and falls back when a provider throws', () => {
+  const fresh = loadBundle()
+  const output = { type: 'stream', text: 'abc\n'.repeat(50) }
+  const tree = renderCell(fresh, cellOf({ outputs: [output] }), {
+    renderFactorySlot: (name, props) => ({ type: name, props }),
+  })
+  const block = renderOutputs(tree).find(node => node.props?.long)
+  fresh.slots.length = 0
+  fresh.React.reset()
+  const initial = block.type(block.props)
+  const fold = findAll(initial, 'conversation.session.panel.fold')[0]
+  assert.equal(fold.props.expanded, false)
+  fold.props.onToggle()
+  fresh.React.reset()
+  const opened = block.type({ ...block.props, renderFactorySlot: () => { throw Error('missing') } })
+  assert.equal(opened.props['data-open'], 'true')
+  assert.equal(byText(opened, 'showLess').props['aria-expanded'], 'true')
 })
 
 console.log(`\n${passed} passed, ${failures.length} failed`)
