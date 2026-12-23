@@ -117,6 +117,8 @@ function makeReact(slots) {
       return [slots[slot], (value) => { slots[slot] = typeof value === 'function' ? value(slots[slot]) : value }]
     },
     useCallback: (fn) => fn,
+    useDeferredValue: value => value,
+    useMemo: (fn) => fn(),
     useSyncExternalStore: (_, read) => read(),
   }
 }
@@ -131,8 +133,10 @@ function loadBundle() {
   const head = installDom()
   let registration
   globalThis.window = { __ModuleLoader__: { load: (spec) => { registration = spec } } }
+  // Exercise internal components without exporting them from the installed bundle.
+  let analyze, grid
   // eslint-disable-next-line no-eval
-  eval(source)
+  eval(source.replace('return { inject, apply }', 'analyze = analyzeDependencies; grid = DataGrid; return { inject, apply }'))
   const slots = []
   const React = makeReact(slots)
   const bundle = registration.factory((name) => {
@@ -156,7 +160,7 @@ function loadBundle() {
   }
   bundle.apply(ctx)
   const component = (name) => registered.slots.find((entry) => entry.spec.name === name)?.Component
-  return { registration, bundle, registered, opened, React, slots, head, component, ctx }
+  return { registration, bundle, registered, opened, React, slots, head, component, ctx, analyze, grid }
 }
 
 /** A view payload shaped exactly like the host's. */
@@ -300,7 +304,26 @@ await check('it registers both dictionaries with every key the UI asks for', () 
   const english = page.registered.locales[0].dicts.en
   const chinese = page.registered.locales[0].dicts.zh
   const keys = ['title', 'cellCount', 'cellSingle', 'open', 'openLabel', 'addCell', 'run', 'runHint', 'remove', 'up', 'down', 'done', 'restart', 'interrupt', 'clearOutputs', 'loading', 'retry', 'noKernel', 'running', 'placeholder', 'notesTitle', 'discardNotes', 'agent', 'agentCell', 'runAll', 'runAllHint', 'stopRunAll', 'stopRunAllHint', 'exportIpynb', 'exportHint', 'importIpynb', 'importHint', 'importBad', 'insertBelow', 'showMore', 'showLess', 'dismiss', 'cellLabel', 'outputLabel', 'toCode', 'toMarkdown', 'editorHint', 'changed', 'changedByAgent', 'keepChange', 'undoChange',
+    'refSource', 'refOutput', 'refError', 'refSave', 'refHint', 'refQueue', 'refQueued', 'refHelp',
+    'refShort', 'refFull', 'kernelProject',
+    'runQueued', 'runPrep', 'runActive', 'runDone', 'runWait', 'runDuration', 'runFrom', 'runHere',
+    'runHistory', 'runHistoryShort', 'runMissing', 'runSource', 'runResult', 'runCopy', 'runClear',
+    'runCopyHint', 'runClearHint', 'runShortened', 'runSave', 'runUnknown', 'runCodeQuote', 'runSame',
+    'pinnedCharts', 'enlargeChart', 'pinChart', 'unpinChart', 'chartsFull', 'chart', 'chartMissing', 'zoomIn', 'zoomOut', 'fitChart',
+    'vars', 'deps', 'inspectHeight', 'varsSearch', 'varsApply', 'varsRefresh', 'varsName', 'varsType', 'varsSize',
+    'varsView', 'varsTable', 'varsNext', 'varsPrev', 'varsBack', 'varsSample', 'varsNone', 'varsMiss', 'varsNoValue',
+    'varsBusy', 'varsWait', 'varsIdle', 'varsLanguage', 'varsChanged', 'varsGone', 'varsNotTable', 'varsLarge',
+    'varsTimeout', 'varsLimit', 'varsFailed', 'varsLimited', 'varsList', 'depsTitle', 'depsPick', 'depsHere',
+    'depsIn', 'depsOut', 'depsMore', 'depsDefines', 'depsEmpty', 'depsNone', 'depsJump', 'depsEstimate',
+    'depsWarn', 'depsStale', 'depsNotPython',
+    'gridReload', 'gridCopy', 'gridExpand', 'gridShrink', 'gridFilter', 'gridColumn', 'gridApply', 'gridClear',
+    'gridAsc', 'gridDesc', 'gridUnsort', 'gridReset', 'gridIndex', 'gridRows', 'gridCols', 'gridPrev', 'gridNext',
+    'gridLeft', 'gridRight', 'gridEmpty', 'gridNull', 'gridCopyFail', 'gridLoading', 'gridShort',
+    'chooseKernel', 'sharedKernel', 'kernelGone', 'kernelLoading', 'kernelEmpty', 'kernelScope', 'kernelAttach',
+    'kernelDetach', 'kernelHelp', 'kernelDetachHelp', 'kernelRestartHelp', 'kernelActive', 'kernelWait',
     // Several servers in one session: the picker, the connection list, and the form.
+    'localServers', 'localName', 'checkLocal', 'checkingLocal', 'noLocal', 'localFailed', 'localChanged', 'localHint',
+    'useServer', 'serverChosen', 'serverAdded', 'verifyAdd', 'localToken', 'localCredentials', 'useLocalToken',
     'terminal', 'hideTerminal', 'resizeTerminal', 'termFailed', 'serverPicker', 'serverNotConnected', 'manageServers', 'addServer', 'confirmForget', 'connectionsTitle', 'noServers', 'forgetServer', 'forgetServerHint', 'serverName', 'serverNamePlaceholder', 'serverUrl', 'urlPlaceholder', 'authModeLabel', 'authToken', 'authPassword', 'authCookie', 'authNone', 'tokenPlaceholder', 'passwordPlaceholder', 'connect', 'save', 'cancel', 'close', 'editServer', 'editServerHint', 'editing', 'keepCurrent']
   for (const key of keys) {
     assert.equal(typeof english[key], 'string', `missing translation "${key}"`)
@@ -674,6 +697,21 @@ await check('the panel opens one stream per session and renders what it pushes',
     globalThis.fetch = original
     sources.restore()
   }
+})
+
+await check('a settlement can expire another cell’s history without replacing that cell’s source or output', () => {
+  const events = installEventSource()
+  const network = installFetch(viewOf([]))
+  try {
+    const fresh = loadBundle()
+    const first = cellOf({ historyCount: 2, outputs: [{ type: 'text', text: 'retained' }] })
+    fresh.slots[0] = viewOf([first, cellOf({ id: 'c2', status: 'running', phase: 'queued' })])
+    fresh.component('sidebar.right.pane.tab')({ sessionId: 's1', t: key => key })
+    events.instances[0].emit({ type: 'cell', revision: 4, cell: cellOf({ id: 'c2', status: 'ok', rev: 4 }),
+      historyCounts: { c1: 0 } })
+    assert.deepEqual(fresh.slots[0].cells[0], { ...first, historyCount: 0 })
+    assert.equal(fresh.slots[0].cells[1].status, 'ok')
+  } finally { network.restore(); events.restore() }
 })
 
 await check('a clear event wipes the cell before the next chunk', async () => {
@@ -1109,6 +1147,107 @@ function primedTree(extra = {}) {
   return rerender()
 }
 
+console.log('\nchart workspace')
+
+const chartAsset = letter => 'api/jupyterlab/asset?name=' + letter.repeat(20) + '.png'
+const chartCell = url => cellOf({ status: 'ok', outputs: [{ type: 'image', url }] })
+const chartButton = (tree, label) => findAll(tree, 'button').find(node => node.props['aria-label'] === label)
+
+function renderedChart(tree) {
+  const cell = findComponent(tree, props => props.cell?.id === 'c1')
+  const output = findComponent(cell.type(cell.props), props => props.output?.type === 'image')
+  return output.type(output.props)
+}
+
+// Give the workspace its own zoom state while keeping parent state for pin and close callbacks.
+function renderChartDialog(tree, zoom = 100) {
+  const node = findComponent(tree, props => props.charts?.active && !props.cell)
+  const parent = page.slots.splice(0)
+  page.React.reset()
+  page.slots[0] = zoom
+  try { return node.type(node.props) } finally { page.slots.splice(0, page.slots.length, ...parent) }
+}
+
+await check('pinned charts keep immutable output snapshots across reruns, page changes and reloads', () => {
+  const storage = installSessionStorage()
+  const network = installFetch(viewOf([]))
+  try {
+    const first = primedTree({ cells: [chartCell(chartAsset('a'))] })
+    const original = renderedChart(first)
+    chartButton(original, 'pinChart').props.onClick()
+    const pinned = rerender()
+    assert.equal(textOf(chartButton(pinned, 'pinnedCharts')), '1')
+    assert.equal(chartButton(renderedChart(pinned), 'unpinChart').props['aria-pressed'], true)
+    page.slots[0] = viewOf([chartCell(chartAsset('b'))], { notebook: 'results', notebookId: 'p2' })
+    chartButton(renderedChart(rerender()), 'pinChart').props.onClick()
+    rerender()
+    const saved = JSON.parse(storage.map.get('dshj:charts:s1'))
+    assert.deepEqual(saved.map(item => item.url), [chartAsset('a'), chartAsset('b')])
+    assert.match(saved[0].label, /main.*#1.*In\[2\]/)
+    assert.match(saved[1].label, /results/)
+    const reload = primedTree({ cells: [] })
+    chartButton(reload, 'pinnedCharts').props.onClick()
+    const comparison = renderChartDialog(rerender(), 150)
+    assert.equal(comparison.type, 'dialog')
+    assert.deepEqual(findAll(comparison, 'img').map(n => n.props.src), [chartAsset('a'), chartAsset('b')])
+    assert.ok(findAll(comparison, 'img').every(n => n.props.style.width === '150%'))
+    assert.ok(chartButton(comparison, 'fitChart') && chartButton(comparison, 'zoomIn') && chartButton(comparison, 'zoomOut'))
+    chartButton(comparison, 'unpinChart').props.onClick()
+    const remaining = renderChartDialog(rerender())
+    assert.equal(findAll(remaining, 'img').length, 1)
+    chartButton(remaining, 'unpinChart').props.onClick()
+    const empty = rerender()
+    assert.equal(chartButton(empty, 'pinnedCharts'), undefined)
+    assert.equal(storage.map.has('dshj:charts:s1'), false)
+    assert.ok(!network.calls.some(item => item.command), 'chart actions are local')
+  } finally { network.restore(); storage.restore() }
+})
+
+await check('stored pins accept up to four distinct panel assets and never cross sessions', () => {
+  const storage = installSessionStorage({
+    'dshj:charts:s1': JSON.stringify(['https://example.org/external.png', 'data:image/png;base64,AAA',
+      chartAsset('a') + '&token=secret', chartAsset('a'), chartAsset('a'), chartAsset('b'), chartAsset('c'),
+      chartAsset('d'), chartAsset('e')].map(url => ({ url, label: 'old', forbidden: 'secret' }))),
+  })
+  const network = installFetch(viewOf([]))
+  try {
+    const panel = primedTree({ cells: [chartCell(chartAsset('f'))] })
+    assert.equal(textOf(chartButton(panel, 'pinnedCharts')), '4')
+    assert.equal(chartButton(renderedChart(panel), 'chartsFull').props.disabled, true)
+    const stored = storage.map.get('dshj:charts:s1')
+    assert.doesNotMatch(stored, /secret|data:|external/)
+    assert.deepEqual(JSON.parse(stored).map(item => item.url), ['a', 'b', 'c', 'd'].map(chartAsset))
+    chartButton(panel, 'pinnedCharts').props.onClick()
+    page.React.reset()
+    const other = page.component('sidebar.right.pane.tab')({ ...panelProps, sessionId: 's2' })
+    assert.equal(chartButton(other, 'pinnedCharts'), undefined)
+    assert.equal(findComponent(other, props => props.charts?.active), undefined)
+    assert.equal(storage.map.has('dshj:charts:s2'), false)
+    assert.equal(storage.map.get('dshj:charts:s1'), stored)
+  } finally { network.restore(); storage.restore() }
+})
+
+await check('inline images can be enlarged without pinning bytes and unsafe sources are rejected', () => {
+  const storage = installSessionStorage()
+  const network = installFetch(viewOf([]))
+  try {
+    const dataUrl = 'data:image/png;base64,AAA'
+    const image = renderedChart(primedTree({ cells: [cellOf({ outputs: [{ type: 'image', dataUrl }] })] }))
+    assert.equal(chartButton(image, 'pinChart'), undefined)
+    chartButton(image, 'enlargeChart').props.onClick()
+    const dialog = renderChartDialog(rerender())
+    assert.equal(findAll(dialog, 'img')[0].props.src, dataUrl)
+    dialog.props.onCancel({ preventDefault() {} })
+    assert.equal(findComponent(rerender(), props => props.charts?.active), undefined)
+    assert.equal(storage.map.has('dshj:charts:s1'), false)
+    for (const url of ['https://example.org/external.png', 'data:image/svg+xml;base64,AAA', chartAsset('1') + '#extra']) {
+      const unsafe = renderedChart(primedTree({ cells: [chartCell(url)] }))
+      assert.equal(findAll(unsafe, 'img').length, 0)
+      assert.match(textOf(unsafe), /chartMissing/)
+    }
+  } finally { network.restore(); storage.restore() }
+})
+
 await check('toolbar icons have accessible names and the status bar counts cells', () => {
   const fetchState = installFetch(viewOf([cellOf()]))
   try {
@@ -1355,6 +1494,262 @@ await check('a renamed page keeps drafts under its stable identifier', () => {
   }
 })
 
+console.log('\nnotebook inspectors')
+
+const toolButton = (tree, name) => findAll(tree, 'button').find(node => node.props['data-tool'] === name)
+const variableBrowser = tree => findComponent(tree, props => 'initialTable' in props)
+const inspectorPage = { notebookId: 'page1', server: 'https://lab', kernel: { name: 'python3', id: 'k1', state: 'idle' } }
+
+await check('opening the variable browser queries metadata only and binds later reads to the same page and kernel', async () => {
+  const network = installFetch({ ...inspectorPage, kernelId: 'k1', status: 'ok', total: 1,
+    variables: [{ name: 'df', type: 'DataFrame', shape: [9, 2] }] })
+  try {
+    const tree = primedTree(inspectorPage)
+    const commands = () => network.calls.map(c => c.command).filter(Boolean)
+    assert.equal(commands().length, 0)
+    toolButton(tree, 'vars').props.onClick()
+    const browser = variableBrowser(rerender())
+    await tick() // Let the notebook's GET finish before reusing its hook slots for the child.
+    page.slots.length = 0
+    const render = () => { page.React.reset(); return browser.type(browser.props) }
+    assert.match(textOf(render()), /varsWait/)
+    await tick()
+    const target = { sessionId: 's1', action: 'inspectVariables', notebookId: 'page1', server: inspectorPage.server, kernelId: 'k1' }
+    assert.deepEqual(commands(), [{ ...target, mode: 'list', from: 1, count: 40, search: '' }])
+    const row = chartButton(render(), 'varsTable · df')
+    assert.match(textOf(row), /9 × 2/)
+    row.props.onClick()
+    const grid = findComponent(render(), p => p.name === 'df' && p.inspect)
+    const request = { mode: 'table', name: 'df', from: 21 }
+    await grid.props.inspect(request)
+    assert.deepEqual(commands().at(-1), { ...request, ...target })
+    assert.ok(commands().every(command => command.action === 'inspectVariables'))
+  } finally { network.restore() }
+})
+
+await check('no variable request when there is no kernel, while running or after a page change', () => {
+  const network = installFetch({})
+  try {
+    const tree = primedTree({ ...inspectorPage, kernel: null })
+    toolButton(tree, 'vars').props.onClick()
+    assert.match(textOf(rerender()), /varsIdle/)
+    Object.assign(page.slots[0], inspectorPage, { runningAll: true })
+    assert.match(textOf(rerender()), /varsBusy/)
+    page.slots[0].runningAll = false
+    assert.ok(variableBrowser(rerender()))
+    page.slots[0].notebookId = 'page2'
+    assert.equal(variableBrowser(rerender()), undefined)
+    page.slots[0].notebookId = 'page1'
+    assert.equal(variableBrowser(rerender()), undefined)
+    assert.equal(network.calls.some(c => c.command), false)
+  } finally { network.restore() }
+})
+
+await check('a live table shortcut needs an unchanged bare name, an HTML table and a matching run', () => {
+  const network = installFetch({})
+  try {
+    const cell = cellOf({ source: 'df', runServer: inspectorPage.server, runKernelId: 'k1', runStatus: 'ok',
+      outputs: [{ type: 'html', text: '<table><tr><td>1</td></tr></table>' }] })
+    const el = findComponent(primedTree({ ...inspectorPage, cells: [cell] }), p => p.cell === cell)
+    const shortcut = (patch = {}, draft) => findAll(el.type({ ...el.props, cell: { ...cell, ...patch },
+      draft: draft ?? patch.source ?? cell.source }), 'button').find(b => textOf(b).includes('varsTable'))
+    for (const patch of [{ runKernelId: 'k2' }, { runServer: 'other' }, { unexecuted: true }, { source: 'df.head()' },
+      { outputs: [{ type: 'html', text: 'plain' }] }]) assert.equal(shortcut(patch), undefined)
+    assert.equal(shortcut({}, 'df2'), undefined)
+    shortcut().props.onClick()
+    const first = variableBrowser(rerender()).props
+    assert.equal(first.initialTable, 'df')
+    assert.equal(variableBrowser(rerender()).props.initialTable, null)
+    shortcut().props.onClick()
+    const again = variableBrowser(rerender()).props
+    assert.equal(again.initialTable, 'df')
+    assert.notEqual(first.key, again.key)
+  } finally { network.restore() }
+})
+
+await check('dependencies include unsaved drafts and let the user jump without sending a command', () => {
+  const network = installFetch({})
+  try {
+    const cells = [cellOf({ source: 'other = 1' }), cellOf({ id: 'c2', source: 'print(x)' })]
+    const tree = primedTree({ ...inspectorPage, cells })
+    page.slots[5] = { page1: { c1: 'x = 123' } }
+    toolButton(tree, 'deps').props.onClick()
+    const panel = () => findComponent(rerender(), p => 'analysis' in p)
+    const first = panel()
+    assert.deepEqual(first.props.active.downstream, [{ index: 1, names: ['x'] }])
+    const rendered = first.type(first.props)
+    assert.match(textOf(rendered), /depsStale.*#1 → #2/)
+    chartButton(rendered, 'depsJump #2').props.onClick()
+    assert.equal(panel().props.active.id, 'c2')
+    assert.equal(cells[0].source, 'other = 1')
+    page.slots[0].kernel = { name: 'julia-1.10', id: 'j1' }
+    const other = panel()
+    assert.match(textOf(other.type(other.props)), /depsNotPython/)
+    assert.equal(network.calls.some(c => c.command), false)
+  } finally { network.restore() }
+})
+
+console.log('\nDataFrame table')
+
+// Keep the grid's effects keyed like React so only a changed page request runs a probe.
+function gridHarness(inspect) {
+  const { document, window } = globalThis
+  const { React, grid } = loadBundle()
+  Object.assign(globalThis, { document, window })
+  const effects = []
+  let i
+  React.useEffect = (fn, deps) => {
+    const n = i++
+    const old = effects[n]
+    if (old && deps.every((v, j) => v === old.deps[j])) return
+    old?.stop?.()
+    effects[n] = { deps, stop: fn() }
+  }
+  return (name = 'df') => {
+    i = 0
+    React.reset()
+    return grid({ name, t: key => key, inspect, onBack() {} })
+  }
+}
+const sampleTable = (extra = {}) => ({ status: 'ok', table: {
+  shape: [5, 4], total: 5, from: 1, columnFrom: 1, columns: ['city', 'visits'], dtypes: ['str', 'int64'],
+  index: ['s1', 's2'], rows: [['Paris', '90'], ['Berlin', null]], nextFrom: 3, truncated: true, ...extra,
+} })
+
+await check('the grid pages by returned offsets, retains source indexes and expands without another probe', async () => {
+  const calls = []
+  const grid = gridHarness(async options => {
+    calls.push(options)
+    return sampleTable({ from: options.from, columnFrom: options.columnFrom, nextFrom: options.from + 2 })
+  })
+  const click = async label => {
+    chartButton(grid(), label).props.onClick()
+    grid()
+    await tick()
+  }
+  assert.match(textOf(grid()), /gridLoading/)
+  await tick()
+  assert.deepEqual(calls[0], { mode: 'table', name: 'df', from: 1, count: 20, columnFrom: 1, columnCount: 8 })
+  assert.match(textOf(grid()), /s1Paris90s2Berlin∅/)
+  assert.equal(chartButton(grid(), 'gridPrev').props.disabled, true)
+  await click('gridNext')
+  assert.equal(calls.at(-1).from, 3)
+  await click('gridPrev')
+  assert.equal(calls.at(-1).from, 1)
+  await click('gridRight')
+  assert.equal(calls.at(-1).columnFrom, 3)
+  assert.equal(chartButton(grid(), 'gridRight').props.disabled, true)
+  await click('gridLeft')
+  assert.equal(calls.at(-1).columnFrom, 1)
+  const total = calls.length
+  await click('gridExpand')
+  findAll(grid(), 'dialog')[0].props.onCancel({ preventDefault() {} })
+  assert.equal(findAll(grid(), 'dialog').length, 0)
+  assert.equal(calls.length, total)
+})
+
+await check('grid sorts and filters duplicate labels by one-based position, including literal punctuation', async () => {
+  const calls = []
+  const grid = gridHarness(async options => {
+    calls.push(options)
+    return sampleTable({ columns: ['same', 'same'] })
+  })
+  const fire = async fn => { fn(); grid(); await tick() }
+  grid()
+  await tick()
+  const second = label => chartButton(findAll(grid(), 'th')[2], label + ' · same')
+  await fire(second('gridAsc').props.onClick)
+  assert.equal(calls.at(-1).sortColumn, 2)
+  assert.equal(calls.at(-1).direction, 'asc')
+  assert.equal(findAll(grid(), 'th')[2].props['aria-sort'], 'ascending')
+  await fire(second('gridDesc').props.onClick)
+  assert.equal(calls.at(-1).direction, 'desc')
+  await fire(second('gridUnsort').props.onClick)
+  assert.equal(calls.at(-1).sortColumn, undefined)
+  await fire(second('gridColumn').props.onClick)
+  const search = '.*["奇"]'
+  findAll(grid(), 'input')[0].props.onChange({ target: { value: search } })
+  assert.equal(calls.length, 4, 'typing must not execute any probe')
+  await fire(() => findAll(grid(), 'form')[0].props.onSubmit({ preventDefault() {} }))
+  assert.equal(calls.at(-1).search, search)
+  assert.equal(calls.at(-1).filterColumn, 2)
+  await fire(chartButton(grid(), 'gridClear').props.onClick)
+  assert.equal(calls.at(-1).filterColumn, undefined)
+  assert.equal(calls.at(-1).search, undefined)
+})
+
+await check('grid narrows over-budget column windows and ignores late replies when the target changes', async () => {
+  let resolve
+  const attempts = []
+  const grid = gridHarness(async options => {
+    attempts.push(options.columnCount)
+    if (options.name === 'old') return new Promise(done => { resolve = done })
+    if (options.name === 'busy') return { status: 'busy' }
+    return options.columnCount > 2 ? { status: 'limit' } : sampleTable()
+  })
+  grid('old')
+  grid()
+  await tick()
+  assert.deepEqual(attempts, [8, 8, 4, 2])
+  resolve(sampleTable({ columns: ['stale'] }))
+  await tick()
+  assert.match(textOf(grid()), /city/)
+  assert.doesNotMatch(textOf(grid()), /stale/)
+  chartButton(grid(), 'gridNext').props.onClick()
+  grid()
+  await tick()
+  assert.equal(attempts.at(-1), 2)
+  grid('busy')
+  await tick()
+  assert.match(textOf(grid('busy')), /varsBusy/)
+  assert.equal(findAll(grid('busy'), 'table').length, 0)
+})
+
+await check('a page-wide search never drops columns to fit the budget and can be reset after an error', async () => {
+  const calls = []
+  const grid = gridHarness(async options => {
+    calls.push(options)
+    return options.search ? { status: 'limit' } : sampleTable()
+  })
+  grid()
+  await tick()
+  findAll(grid(), 'input')[0].props.onChange({ target: { value: 'Paris' } })
+  findAll(grid(), 'form')[0].props.onSubmit({ preventDefault() {} })
+  grid()
+  await tick()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].filterColumn, undefined)
+  assert.equal(calls[1].search, 'Paris')
+  assert.match(textOf(grid()), /varsLimit/)
+  findAll(grid(), 'button').find(node => textOf(node) === 'gridReset').props.onClick()
+  grid()
+  await tick()
+  assert.deepEqual(calls[2], calls[0])
+  assert.equal(findAll(grid(), 'input')[0].props.value, '')
+  assert.equal(findAll(grid(), 'table').length, 1)
+})
+
+await check('grid copies only this page as TSV and guards formula-like text in headers and values', async () => {
+  const grid = gridHarness(async () => sampleTable({
+    columns: ['=bad', 'visits'], rows: [['\t=1+1', '-30'], ['two\nlines', null]],
+  }))
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let text
+  try {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: value => { text = value } } } })
+    grid()
+    await tick()
+    await chartButton(grid(), 'gridCopy').props.onClick()
+    assert.equal(text, "gridIndex\t'=bad\tvisits\ns1\t' =1+1\t-30\ns2\ttwo lines\t")
+    globalThis.navigator.clipboard.writeText = () => { throw new Error('offline') }
+    await chartButton(grid(), 'taskCopied').props.onClick()
+    assert.equal(findAll(grid(), 'textarea')[0].props.value, text)
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor)
+    else delete globalThis.navigator
+  }
+})
+
 /** Render the panel again without discarding the hook state a click just wrote. */
 function rerender() {
   page.React.reset()
@@ -1379,7 +1774,7 @@ function fieldOf(form, label) {
 
 // Render the main slot and its editor separately, as the fake React has a single hook array.
 let renderEditor
-function openConnections(tree) {
+function openConnections(tree, options) {
   const main = page.registered.slots.find(slot => slot.spec.name === 'main')
   const panels = []
   page.ctx.get = name => name === 'layout' ? { selectPanel: id => panels.push(id) } : undefined
@@ -1396,14 +1791,18 @@ function openConnections(tree) {
   for (const dispose of page.React.effects) dispose?.()
   const editor = flatten(manager).find(node => node.props?.target === props.edits.getSnapshot())
   page.slots.length = 0
-  renderEditor = () => {
+  renderEditor = ({ load = false } = {}) => {
     if (!props.edits.getSnapshot()) return null
     page.React.reset()
     const result = editor.type(editor.props)
-    for (const dispose of page.React.effects) dispose?.()
+    // Give the real mount effects a turn to load suggestions when the test requests it.
+    const effects = page.React.effects.slice()
+    const dispose = () => effects.forEach(cleanup => cleanup?.())
+    if (load) return tick().then(() => { dispose(); return renderEditor() })
+    dispose()
     return result
   }
-  return renderEditor()
+  return renderEditor(options)
 }
 
 function inlineChoices(trigger, render = rerender) {
@@ -1412,6 +1811,182 @@ function inlineChoices(trigger, render = rerender) {
   assert.ok(list, 'the choices expand in the panel')
   return findAll(list, 'button')
 }
+
+await check('quoting sends only the visible page, cell, revision and part, even with sync off', async () => {
+  const cell = cellOf({ rev: 17, outputs: [{ type: 'text', text: 'abc' }, { type: 'error', text: 'oops' }] })
+  const fields = { notebookId: 'page-1', cells: [cell], syncMode: 'off' }
+  const state = installFetch(viewOf([cell], fields))
+  try {
+    const node = findComponent(primedTree(fields), props => props.cell === cell)
+    const render = overrides => node.type({ ...node.props, ...overrides })
+    const button = (label, overrides) => findAll(render(overrides), 'button').find(item => item.props.title === label)
+    for (const part of ['source', 'output', 'error']) {
+      await button('ref' + part[0].toUpperCase() + part.slice(1)).props.onClick()
+      assert.deepEqual(state.calls.filter(item => item.command).at(-1).command, {
+        sessionId: 's1', action: 'referenceCell', notebookId: 'page-1', id: 'c1', ifRevision: 17, part,
+      })
+    }
+    assert.equal(button('refSave', { draft: 'draft' }).props.disabled, true)
+    assert.equal(button('refOutput', { busy: true }), undefined)
+    assert.equal(button('refError', { cell: { ...cell, status: 'running' } }), undefined)
+  } finally { state.restore() }
+})
+
+await check('preparing, queued and executing remain locked while a different cell can still run', () => {
+  const network = installFetch(viewOf([]))
+  try {
+    for (const [phase, label] of [['preparing', 'runPrep'], ['queued', 'runQueued'], ['executing', 'runActive']]) {
+      const first = cellOf({ status: 'running', phase, unexecuted: true, durationMs: 3898 })
+      const tree = primedTree({ cells: [first, cellOf({ id: 'second' })] })
+      const render = id => {
+        const el = findComponent(tree, p => p.cell?.id === id)
+        return el.type(el.props)
+      }
+      const running = render('c1')
+      const badge = flatten(running).find(n => n.props?.['data-phase'] === phase)
+      assert.equal(textOf(badge), label)
+      assert.doesNotMatch(textOf(running), /3\.9 s|unexecuted/)
+      assert.equal(byText(running, 'run').props.disabled, true)
+      assert.equal(byText(render('second'), 'run').props.disabled, false)
+      assert.equal(byText(tree, 'runAll').props.disabled, true)
+      assert.equal(findAll(tree, 'button').find(n => n.props.title === 'clearEvery').props.disabled, true)
+    }
+  } finally { network.restore() }
+})
+
+await check('settled runs distinguish waiting from execution and flag a different server or kernel', () => {
+  const network = installFetch(viewOf([]))
+  try {
+    const fields = { server: 'https://b', servers: [{ key: 'https://b', name: 'CPU' }, { key: 'https://a', name: 'GPU' }] }
+    const done = cellOf({ status: 'idle', runStatus: 'ok', runServer: 'https://a', runKernelId: 'result-kernel',
+      durationMs: 1500, waitMs: 2500, historyCount: 2 })
+    const tree = primedTree({ ...fields, cells: [done] })
+    const el = findComponent(tree, p => p.cell === done)
+    const rendered = el.type(el.props)
+    assert.match(textOf(rendered), /runDone.*1\.5 s.*runWait 2\.5 s.*runFrom GPU.*result-k.*runHere CPU/)
+    const origin = props => flatten(el.type({ ...el.props, ...props })).find(n => n.props?.className === 'dshj-run-from')
+    assert.equal(origin({ server: done.runServer }).props['data-other'], true)
+    assert.equal(origin({ server: done.runServer, kernelId: done.runKernelId }).props['data-other'], false)
+    assert.equal(network.calls.some(call => call.url.includes('history=1')), false)
+  } finally { network.restore() }
+})
+
+await check('history opens on demand and scopes quotes, restore and clear to the selected run and current cell revision', async () => {
+  const cell = cellOf({ historyCount: 2, rev: 14, runStatus: 'ok' })
+  const old = { runId: 'r1', source: 'old()', status: 'error', executionCount: 1, outputs: [{ type: 'error', text: 'failure' }] }
+  const latest = { ...old, runId: 'r2', executionCount: 2, status: 'ok', source: cell.source, outputs: [] }
+  const fields = { notebookId: 'p/1', cells: [cell], notes: [
+    { type: 'reference', part: 'source', notebookId: 'p/1', cellId: 'c1', rev: 14, runId: 'r1', count: 1, index: 0, uid: 'h1' },
+  ] }
+  const network = installFetch({ ...fields, id: 'c1', rev: 14, history: [latest, old] })
+  try {
+    const element = tree => findComponent(tree, p => p.cell?.id === 'c1')
+    const first = element(primedTree(fields))
+    assert.equal(first.props.quoted, undefined, 'the historical source is independent of the current one')
+    findAll(first.type(first.props), 'button').find(n => n.props.title === 'runHistory').props.onClick()
+    const opened = element(rerender())
+    const history = findComponent(opened.type(opened.props), p => p.cell?.id === 'c1' && p.send)
+    const commands = []
+    const render = extra => {
+      page.React.reset()
+      return history.type({ ...history.props, send: async command => { commands.push(command); return true }, close() {}, ...extra })
+    }
+    page.slots.length = 0
+    assert.match(textOf(render()), /loading/)
+    assert.ok(network.calls.some(item => item.url.endsWith('history=1&notebookId=p%2F1&id=c1')))
+    await tick()
+    byText(render(), 'In[1]').props.onClick()
+    const selected = render()
+    assert.match(textOf(selected), /old\(\)/)
+    assert.equal(byText(selected, 'runCodeQuote').props.disabled, true)
+    await byText(selected, 'refError').props.onClick()
+    const identity = { notebookId: 'p/1', id: 'c1', ifRevision: 14 }
+    assert.deepEqual(commands.pop(), { ...identity, action: 'referenceCell', part: 'error', runId: 'r1' })
+    assert.equal(byText(render({ dirty: true }), 'runCopy'), undefined)
+    assert.equal(byText(render({ locked: true }), 'runCopy').props.disabled, true)
+    byText(render(), 'runCopy').props.onClick()
+    assert.equal(commands.length, 0)
+    assert.match(textOf(render()), /runCopyHint/)
+    await byText(render(), 'runCopy').props.onClick()
+    assert.deepEqual(commands.pop(), { ...identity, action: 'restoreRun', runId: 'r1' })
+    byText(render(), 'cancel').props.onClick()
+    byText(render(), 'runClear').props.onClick()
+    const confirmation = render()
+    assert.equal(findAll(confirmation, 'button').filter(b => textOf(b) === 'runClear').length, 1)
+    await byText(confirmation, 'runClear').props.onClick()
+    assert.deepEqual(commands.pop(), { ...identity, action: 'clearHistory' })
+    byText(render(), 'cancel').props.onClick()
+    page.slots[0] = { history: [{ ...old, sourceTruncated: true }] }
+    assert.equal(byText(render(), 'runCopy'), undefined)
+  } finally { network.restore() }
+})
+
+await check('manual references from multiple pages can be previewed and removed by uid', async () => {
+  const note = { type: 'reference', uid: 'x', key: 'k1', notebookId: 'p1', page: 'main', index: 0, cellId: 'c1', rev: 1, part: 'source' }
+  const fields = { notebookId: 'p1', notes: [note, { ...note, key: 'k2', uid: 'y', notebookId: 'p2', page: 'analysis', part: 'error' }],
+    pendingNotes: 2, syncMode: 'off' }
+  const state = installFetch(viewOf([cellOf()], fields))
+  try {
+    const tree = primedTree(fields)
+    const cell = findComponent(tree, props => props.cell?.id === 'c1')
+    assert.equal(cell.props.quoted, 'source')
+    const items = flatten(tree).filter(n => n.props?.className === 'dshj-ref')
+    assert.equal(items.length, 2)
+    assert.match(textOf(items[1]), /analysis.*#1.*refError/)
+    findAll(items[0], 'button')[0].props.onClick()
+    assert.match(textOf(rerender()), /refHelp/)
+    assert.ok(state.calls.some(item => item.url.includes('preview=1')))
+    await findAll(items[1], 'button')[1].props.onClick()
+    assert.deepEqual(state.calls.filter(item => item.command).map(item => item.command), [
+      { sessionId: 's1', action: 'discardNote', uid: 'y' },
+    ])
+  } finally { state.restore() }
+})
+
+await check('the kernel picker checks live notebook paths on demand and requires confirmation for this binding', async () => {
+  const fields = { server: 'https://lab.test/base', notebookId: 'p1', kernelPages: ['main', 'other'],
+    kernels: [{ id: 'candidate', name: 'python3', state: 'idle', paths: ['console.py'], notebookPaths: ['work/file.ipynb'] },
+      { id: 'occupied', name: 'python3', state: 'busy', notebookPaths: ['busy.ipynb'] }] }
+  const state = installFetch(viewOf([cellOf()], { ...fields, revision: 400 }))
+  try {
+    const tree = primedTree(fields)
+    assert.ok(!state.calls.some(call => call.url.includes('/tasks')))
+    await findAll(tree, 'button').find(b => b.props.className === 'dshj-kernel').props.onClick()
+    assert.ok(state.calls.some(call => call.url.endsWith('/tasks?server=' + encodeURIComponent(fields.server))))
+    const opened = rerender()
+    assert.doesNotMatch(textOf(opened), /console.py/)
+    const path = name => findAll(opened, 'button').find(b => textOf(b).includes(name))
+    assert.equal(path('busy.ipynb').props.disabled, true)
+    path('work/file.ipynb').props.onClick()
+    const dialog = rerender()
+    assert.match(textOf(dialog), /kernelScope.*main, other/)
+    assert.ok(!state.calls.some(call => call.command))
+    await byText(dialog, 'kernelAttach').props.onClick()
+    assert.deepEqual(state.calls.find(call => call.command).command, { action: 'attachKernel', kernelId: 'candidate',
+      server: fields.server, path: 'work/file.ipynb', notebookId: 'p1', expectedKernelId: 'kernel-abcd1234', sessionId: 's1' })
+  } finally { state.restore() }
+})
+
+for (const status of ['dead', 'unavailable']) await check(`a ${status} shared kernel can still be detached, never implicitly restarted`, async () => {
+  const fields = { server: 'http://lab.test', notebookId: 'p2', kernels: [],
+    kernel: { id: 'external', name: 'python3', shared: true, state: status, path: 'analysis.ipynb' } }
+  const state = installFetch(viewOf([cellOf()], { ...fields, revision: 500 }))
+  try {
+    const tree = primedTree(fields)
+    assert.match(textOf(tree), /sharedKernel.*kernelGone/)
+    assert.equal(flatten(tree).find(n => n.props?.className === 'dshj-dot').props['data-ready'], 'false')
+    assert.ok(findAll(tree, 'button').find(b => b.props.title === 'interrupt').props.disabled)
+    assert.ok(findAll(tree, 'button').find(b => b.props.title === 'kernelRestartHelp').props.disabled)
+    await findAll(tree, 'button').find(b => b.props.className === 'dshj-kernel').props.onClick()
+    byText(rerender(), 'kernelDetach').props.onClick()
+    const dialog = rerender()
+    assert.match(textOf(dialog), /kernelDetachHelp/)
+    assert.ok(!state.calls.some(call => call.command))
+    await byText(dialog, 'kernelDetach').props.onClick()
+    assert.deepEqual(state.calls.find(call => call.command).command, { action: 'detachKernel', kernelId: 'external',
+      server: fields.server, notebookId: 'p2', expectedKernelId: 'external', sessionId: 's1' })
+  } finally { state.restore() }
+})
 
 await check('the inline sync picker changes the mode without selecting a notebook', async () => {
   const state = installFetch(viewOf([cellOf()]))
@@ -1620,6 +2195,83 @@ await check('the connection panel lists what is connected and forgets on request
   } finally {
     fetchState.restore()
   }
+})
+
+const localCandidate = { id: 'candidate-a', port: 8888, url: 'http://127.0.0.1:8888', authMode: 'token', added: false }
+const localChoices = tree => findAll(tree, 'button').filter(button => button.props.className === 'dshj-local-choice')
+
+await check('local suggestions only prefill the editor and an explicit add references the host token', async () => {
+  const fields = serverFields([])
+  const candidates = [localCandidate, { ...localCandidate, id: 'known', port: 8889, url: 'http://127.0.0.1:8889', added: true }]
+  const state = installFetch(viewOf([], { ...fields, candidates }))
+  try {
+    const sidebar = primedTree(fields)
+    assert.ok(!state.calls.some(call => call.url.includes('discover')))
+    let tree = await openConnections(sidebar, { load: true })
+    assert.ok(state.calls.some(call => call.url === 'api/jupyterlab/tasks?discover=1'))
+    assert.equal(fieldOf(formOf(tree), 'serverUrl').props.value, '')
+    const [first, known] = localChoices(tree)
+    assert.equal(known.props.disabled, true)
+    assert.match(textOf(known), /serverAdded/)
+    first.props.onClick()
+    tree = renderEditor()
+    assert.equal(fieldOf(formOf(tree), 'serverName').props.value, 'localName · 8888')
+    assert.equal(fieldOf(formOf(tree), 'serverUrl').props.value, localCandidate.url)
+    assert.equal(fieldOf(formOf(tree), 'authToken').props.value, '')
+    assert.equal(fieldOf(formOf(tree), 'authToken').props.placeholder, 'useLocalToken')
+    assert.equal(byText(tree, 'verifyAdd').props.disabled, false)
+    byText(tree, 'cancel').props.onClick()
+    tree = renderEditor()
+    assert.equal(fieldOf(formOf(tree), 'serverUrl').props.value, '')
+    localChoices(tree)[0].props.onClick()
+    fieldOf(formOf(renderEditor()), 'serverName').props.onChange({ target: { value: 'Data lab' } })
+    assert.ok(!state.calls.some(call => call.command))
+    await formOf(renderEditor()).props.onSubmit({ preventDefault() {} })
+    assert.deepEqual(state.calls.map(call => call.command).filter(Boolean), [{
+      action: 'connectServer', name: 'Data lab', url: localCandidate.url, localId: localCandidate.id, useLocalToken: true,
+    }])
+  } finally { state.restore() }
+})
+
+await check('rechecking preserves manual input, invalidates stale choices and never transfers a local credential', async () => {
+  const fields = serverFields([])
+  const view = viewOf([], { ...fields, candidates: [] })
+  const state = installFetch(view)
+  try {
+    let tree = await openConnections(primedTree(fields), { load: true })
+    assert.match(textOf(tree), /noLocal/)
+    fieldOf(formOf(tree), 'serverUrl').props.onChange({ target: { value: 'https://manual.test' } })
+    fieldOf(formOf(tree), 'proxyCookie').props.onChange({ target: { value: 'secret' } })
+    view.candidates = [localCandidate, { ...localCandidate, id: 'b', port: 8890, url: 'http://127.0.0.1:8890', authMode: 'password' }]
+    byText(tree, 'checkLocal').props.onClick()
+    tree = await renderEditor({ load: true })
+    assert.equal(fieldOf(formOf(tree), 'serverUrl').props.value, 'https://manual.test')
+    localChoices(tree)[1].props.onClick()
+    tree = renderEditor()
+    assert.equal(fieldOf(formOf(tree), 'proxyCookie').props.value, '')
+    assert.equal(byText(tree, 'verifyAdd').props.disabled, true)
+    fieldOf(formOf(tree), 'authPassword').props.onChange({ target: { value: 'password' } })
+    assert.equal(byText(renderEditor(), 'verifyAdd').props.disabled, false)
+    view.candidates = [localCandidate]
+    byText(tree, 'checkLocal').props.onClick()
+    tree = await renderEditor({ load: true })
+    assert.match(textOf(tree), /localChanged/)
+    assert.equal(byText(tree, 'verifyAdd').props.disabled, true)
+    localChoices(tree)[0].props.onClick()
+    tree = renderEditor()
+    assert.equal(fieldOf(formOf(tree), 'authToken').props.value, '')
+    fieldOf(formOf(tree), 'serverUrl').props.onChange({ target: { value: 'https://other.test' } })
+    tree = renderEditor()
+    assert.equal(fieldOf(formOf(tree), 'serverName').props.value, '', 'a suggested port does not label a different host')
+    assert.equal(byText(tree, 'connect').props.disabled, true)
+    await formOf(tree).props.onSubmit({ preventDefault() {} })
+    assert.ok(!state.calls.some(call => call.command))
+    fieldOf(formOf(tree), 'authToken').props.onChange({ target: { value: 'manual-token' } })
+    await formOf(renderEditor()).props.onSubmit({ preventDefault() {} })
+    assert.deepEqual(state.calls.at(-1).command, {
+      action: 'connectServer', url: 'https://other.test', token: 'manual-token',
+    })
+  } finally { state.restore() }
 })
 
 await check('the connect form posts a token, then closes', async () => {
@@ -1898,6 +2550,171 @@ await check('tokenizing preserves every character of a tricky snippet', () => {
     const pre = findAll(rendered, 'pre').find((node) => node.props.className === 'dshj-source')
     assert.equal(textOf(pre), source, `tokenizing changed ${JSON.stringify(source)}`)
   }
+})
+
+// The dependency pass is pure and does not need a browser, kernel, or host.
+const dependenciesOf = (...entries) => page.analyze(entries.map((item, index) =>
+  cellOf({ id: 'c' + index, ...(typeof item === 'string' ? { source: item } : item) })))
+
+await check('dependencies keep document positions, group direct edges and follow rewrites transitively', () => {
+  const graph = dependenciesOf(
+    { source: 'raw = 1; limit = 2', unexecuted: true },
+    { kind: 'markdown', source: 'raw = 100' },
+    'clean = raw * limit + raw',
+    'score = clean + limit',
+    'raw = 200',
+    'print(raw)')
+  assert.equal(graph[1], null)
+  assert.deepEqual(graph[2].upstream, [{ index: 0, names: ['raw', 'limit'] }])
+  assert.deepEqual(graph[0].downstream, [{ index: 2, names: ['raw', 'limit'] }, { index: 3, names: ['limit'] }])
+  assert.deepEqual(graph[0].affected, [2, 3])
+  assert.deepEqual(graph[3].upstream.map(link => link.index), [0, 2])
+  assert.deepEqual(graph[5].upstream, [{ index: 4, names: ['raw'] }])
+  assert.deepEqual(graph.map(node => node?.stale), [true, undefined, true, true, false, false])
+})
+
+await check('dependencies handle imports, annotations, Unicode and multiline calls without attribute or string matches', () => {
+  const graph = dependenciesOf(
+    'from pandas import (\n  DataFrame as Frame,\n  Series,\n)\nimport numpy as np, os.path',
+    'columns = price = axis = 1\nvalues = [1, 2]',
+    '价格: Frame = Frame(\n  np.array(values), # price\n  columns=["price"],\n)\n"""price\naxis"""\nlabel = f"cost: {价格.shape}"',
+    'print(价格.price.sum(axis=0), label)')
+  assert.deepEqual(graph[0].defines, ['Frame', 'Series', 'np', 'os'])
+  assert.deepEqual(graph[1].defines, ['columns', 'price', 'axis', 'values'])
+  assert.deepEqual(graph[2].defines, ['价格', 'label'])
+  assert.deepEqual(graph[2].reads, ['Frame', 'np', 'values'])
+  assert.deepEqual(graph[3].upstream, [{ index: 2, names: ['价格', 'label'] }])
+  assert.equal(graph[2].uncertain, false)
+})
+
+await check('function parameters, local assignments, lambdas and comprehensions do not escape into the notebook', () => {
+  const graph = dependenciesOf(
+    'x = tmp = i = 0\nscale = 3\nbase = 1\nitems = [1,2]',
+    'def transform(x: int, offset=base):\n    tmp = x + offset\n    return tmp * scale',
+    'scores = [transform(i) for i in items if i > 0]',
+    'result = list(map(lambda x: x * scale, scores))',
+    'print(i, x, tmp)')
+  assert.deepEqual(graph[1].defines, ['transform'])
+  assert.deepEqual(graph[1].reads, ['base', 'scale'])
+  assert.deepEqual(graph[2].reads, ['transform', 'items'])
+  assert.deepEqual(graph[3].reads, ['scale', 'scores'])
+  assert.deepEqual(graph[4].upstream, [{ index: 0, names: ['i', 'x', 'tmp'] }])
+})
+
+await check('unpacking, augmented assignments and in-place changes update the nearest writer', () => {
+  const graph = dependenciesOf(
+    'data = []\nvalues = (1, (2, 3))',
+    'first, (index, *rest) = values',
+    'data.append(first)',
+    'data[index] = first',
+    'first += len(data)',
+    'print(first)',
+    'del first',
+    'print(first)')
+  assert.deepEqual(graph[1].defines, ['first', 'index', 'rest'])
+  assert.deepEqual(graph[2].defines, ['data'])
+  assert.deepEqual(graph[3].upstream, [{ index: 1, names: ['first', 'index'] }, { index: 2, names: ['data'] }])
+  assert.deepEqual(graph[4].reads, ['first', 'data'])
+  assert.deepEqual(graph[5].upstream, [{ index: 4, names: ['first'] }])
+  assert.deepEqual(graph[7].upstream, [])
+  assert.deepEqual(graph[0].affected, [1, 2, 3, 4, 5, 6])
+})
+
+await check('loop iterables, lambda defaults and f-string expressions resolve in their Python surroundings', () => {
+  const graph = dependenciesOf(
+    'data = [1,2]\nweight = 2\nmatch = 8',
+    'result = [data * weight for data in data]',
+    'f = lambda match=weight: match + 1',
+    'print(f"{{data}} {f(match) + weight:.2f}")',
+    'last = result.pop()',
+    'print(result)')
+  assert.deepEqual(graph[1].reads, ['weight', 'data'])
+  assert.deepEqual(graph[2].defines, ['f'])
+  assert.deepEqual(graph[2].reads, ['weight'])
+  assert.deepEqual(graph[3].reads, ['f', 'match', 'weight'])
+  assert.deepEqual(graph[5].upstream, [{ index: 4, names: ['result'] }])
+})
+
+await check('lambda parameters stop shadowing at the next argument, including after defaults', () => {
+  const graph = dependenciesOf(
+    'data = [1, 2]\nscale = 3',
+    'result = list(map(lambda data: data + 1, data))',
+    'other = list(map(lambda data, k=scale: max(data, k), data))',
+    'fns = (lambda data: data, lambda scale: scale, data, scale)')
+  assert.deepEqual(graph[1].upstream, [{ index: 0, names: ['data'] }])
+  assert.deepEqual(graph[2].reads, ['scale', 'data'])
+  assert.deepEqual(graph[3].reads, ['data', 'scale'])
+  assert.ok(graph.every(node => !node.uncertain))
+})
+
+await check('function and lambda globals can change at call time, while defaults are evaluated immediately', () => {
+  const graph = dependenciesOf(
+    'scale = 2',
+    'def f(x): return x * scale',
+    'g = lambda x: x * scale',
+    'def fixed(x, k=scale):\n    return x * k',
+    'scale = 4',
+    'print(f(2), g(2), fixed(2))')
+  assert.ok(graph[1].uncertain && graph[2].uncertain)
+  assert.equal(graph[3].uncertain, false)
+  assert.deepEqual(graph[3].upstream, [{ index: 0, names: ['scale'] }])
+  assert.deepEqual(graph[5].reads, ['f', 'g', 'fixed'])
+})
+
+await check('NumPy operations and pandas arithmetic do not make unrelated consumers stale', () => {
+  const graph = dependenciesOf(
+    'import numpy as np, pandas as pd\ndf = pd.DataFrame({"x": [2, 1]})',
+    { source: 'arr = np.sort(df.x)\nnp.add(arr, 1)\nnp.insert(arr, 0, 9)\nnext_df = df.add(1)\ndf.add(2)', unexecuted: true },
+    'other = np.zeros(2)\nprint(df.head())',
+    'df.dropna(inplace=True)',
+    'print(df)',
+    'np = [2, 1]',
+    'np.sort()',
+    'print(np)')
+  assert.deepEqual(graph[1].defines, ['arr', 'next_df'])
+  assert.equal(graph[1].uncertain, false)
+  assert.equal(graph[2].stale, false)
+  assert.deepEqual(graph[2].upstream, [{ index: 0, names: ['np', 'df'] }])
+  assert.deepEqual(graph[4].upstream, [{ index: 3, names: ['df'] }])
+  assert.deepEqual(graph[7].upstream, [{ index: 6, names: ['np'] }])
+})
+
+await check('set.add remains a write until the set name is rebound', () => {
+  const graph = dependenciesOf(
+    'seen = set()\nother = {1, 2}',
+    'seen.add(1)\nother.add(3)',
+    'seen.add(2)\nprint(other)',
+    'seen = pd.Series([1, 2])',
+    'seen.add(1)',
+    'print(seen)')
+  assert.deepEqual(graph[1].defines, ['seen', 'other'])
+  assert.deepEqual(graph[2].defines, ['seen'])
+  assert.deepEqual(graph[2].upstream, [{ index: 1, names: ['seen', 'other'] }])
+  assert.deepEqual(graph[5].upstream, [{ index: 3, names: ['seen'] }])
+})
+
+await check('execution order only suggests stale downstream runs with matching known kernel identity', () => {
+  const run = { runServer: 'lab', runKernelId: 'k1', executionCount: 3, source: 'print(x)' }
+  const graph = dependenciesOf(
+    { ...run, source: 'x = 42', executionCount: 5 },
+    run, { ...run, runServer: 'other' }, { ...run, runKernelId: 'k2' },
+    { ...run, runKernelId: undefined }, { ...run, executionCount: 6 })
+  assert.deepEqual(graph.map(node => node.stale), [false, true, false, false, false, false])
+  assert.deepEqual(graph[0].affected, [1, 2, 3, 4, 5])
+})
+
+await check('magic, dynamic execution, incomplete drafts and input limits report uncertainty and never execute', () => {
+  const graph = dependenciesOf(
+    'x = 1', '%%sql\nSELECT x FROM data', '%time x\nprint(x)', 'from package import *',
+    'exec("raise Exception()")', 'if x:\n    y = 1', 'z = (x', 'z = "unfinished',
+    '('.repeat(5000), 'x'.repeat(32769), 'print(x)')
+  assert.ok(graph.slice(1, -1).every(node => node.uncertain))
+  assert.deepEqual(graph[1].upstream, [])
+  assert.deepEqual(graph[2].upstream, [{ index: 0, names: ['x'] }])
+  assert.deepEqual(graph.at(-1).upstream, [], 'never jump across a skipped cell and assert an older binding')
+  const large = dependenciesOf(...Array(501).fill('x = 1'))
+  assert.equal(large[499].uncertain, false)
+  assert.equal(large[500].uncertain, true)
 })
 
 console.log('\nlanguage, keyboard, and landmarks')

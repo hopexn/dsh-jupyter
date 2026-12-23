@@ -25,6 +25,7 @@ import http from 'node:http'
 import { clearDnsCache, createLookup, dnsCacheEntries, resolveHost } from '../lib/dns-cache.js'
 import { httpRequest } from '../lib/transport.js'
 import { KernelConnection } from '../lib/kernel.js'
+import { readVariables, variableQuery } from '../lib/variables.js'
 import { KernelSocket } from '../lib/websocket.js'
 import { JupyterError, JupyterServerClient } from '../lib/server.js'
 
@@ -195,8 +196,9 @@ console.log('\nwebsocket')
 /**
  * A minimal RFC 6455 server: handshake, read masked client frames, echo text back unmasked.
  * @param onClose - Called when the client closes.
+ * @param onText - Optional sink for decoded text payloads in place of the echo.
  */
-async function startEchoSocket(onClose) {
+async function startEchoSocket(onClose, onText) {
   const server = http.createServer((request, response) => {
     response.writeHead(400)
     response.end('upgrade only')
@@ -243,6 +245,12 @@ async function startEchoSocket(onClose) {
           return
         }
         if (opcode === 0x1) {
+          // A silent peer lets us exercise cancellation. Echoing after a deliberate
+          // disconnect can race the client close and cause a TCP reset on the peer.
+          if (onText) {
+            onText(payload.toString())
+            continue
+          }
           // Echo back unmasked, fin set.
           const head = length < 126
             ? Buffer.from([0x80 | 0x1, length])
@@ -333,6 +341,84 @@ await check('a disconnected execution releases its abort listener', async () => 
     kernel.close()
     server.close()
   }
+})
+
+await check('phase notifications follow the kernel queue and a broken observer cannot drop a request', async () => {
+  const probe = new AbortController()
+  const sent = []
+  const phases = []
+  const { server, port } = await startEchoSocket(undefined, text => {
+    const { code } = JSON.parse(text).content
+    sent.push(code)
+    if (!code) probe.abort()
+    else kernel.close()
+  })
+  const kernel = new KernelConnection({
+    server: new JupyterServerClient({ url: `http://127.0.0.1:${port}`, token: 'test' }),
+    kernelId: 'timing',
+  })
+  try {
+    const onPhase = (phase, at) => {
+      phases.push({ phase, at, sent: [...sent] })
+      throw new Error('panel closed')
+    }
+    const first = kernel.execute('', { probe: 'test', signal: probe.signal, onPhase, timeoutMs: 2000 })
+    const second = kernel.execute('pass', { onPhase, timeoutMs: 2000 })
+    assert.equal((await first).status, 'aborted')
+    assert.equal((await second).status, 'disconnected')
+    assert.deepEqual(sent, ['', 'pass'])
+    assert.deepEqual(phases.map(({ phase, sent }) => [phase, sent]), [['queued', []], ['executing', ['']]])
+    assert.ok(phases[1].at >= phases[0].at)
+    assert.equal(kernel.busy, false)
+  } finally {
+    kernel.close()
+    server.close()
+  }
+})
+
+await check('a probe never waits behind a cell, interrupts the kernel, or leaks listeners', async () => {
+  const sent = []
+  const { server, port } = await startEchoSocket(undefined, text => sent.push(JSON.parse(text).content))
+  const client = new JupyterServerClient({ url: `http://127.0.0.1:${port}`, token: 'test' })
+  let interrupts = 0
+  client.interruptKernel = () => { interrupts++ }
+  const kernel = new KernelConnection({ server: client, kernelId: 'probe' })
+  const cancel = new AbortController()
+  try {
+    const timed = kernel.execute('', { probe: 'test', timeoutMs: 40, signal: cancel.signal })
+    assert.equal(kernel.busy, true)
+    assert.equal((await timed).status, 'timeout')
+    assert.equal(kernel.busy, false)
+    assert.deepEqual(sent, [{
+      code: '', silent: true, store_history: false, user_expressions: { dsh: 'test' }, allow_stdin: false, stop_on_error: false,
+    }])
+    assert.deepEqual(getEventListeners(cancel.signal, 'abort'), [])
+    const pending = kernel.execute('', { probe: 'test', signal: cancel.signal })
+    await new Promise(resolve => setImmediate(resolve))
+    cancel.abort()
+    assert.equal((await pending).status, 'aborted')
+    assert.deepEqual(getEventListeners(cancel.signal, 'abort'), [])
+    const cell = kernel.execute('pass', { timeoutMs: 2000 })
+    assert.equal((await kernel.execute('', { probe: 'test' })).status, 'busy')
+    assert.equal(interrupts, 0)
+    kernel.close()
+    assert.equal((await cell).status, 'disconnected')
+  } finally {
+    kernel.close()
+    server.close()
+  }
+})
+
+await check('variable queries reject source code and ignore malformed or oversized replies', () => {
+  for (const name of ['a()', 'x.y', 'd["secret"]', 'x\nprint(1)', '']) assert.throws(() => variableQuery({ name }))
+  assert.throws(() => variableQuery({ preview: true }))
+  assert.throws(() => variableQuery({ count: 0 }))
+  assert.throws(() => variableQuery({ from: 1.5 }))
+  assert.equal(variableQuery({ name: '表_1' }, 100000).budget, 12000)
+  const text = "'" + Buffer.from(JSON.stringify({ variables: [{ name: 'x', type: 'str' }], total: 1 })).toString('hex') + "'"
+  assert.equal(readVariables(text, 100).variables[0].name, 'x')
+  assert.throws(() => readVariables(text, 5), /No valid variable data/)
+  assert.throws(() => readVariables('raw kernel reply', 100), /No valid variable data/)
 })
 
 await check('a 200 KiB message survives the 64-bit length path', async () => {

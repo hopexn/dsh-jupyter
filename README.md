@@ -15,7 +15,9 @@ Connect DeepSeek Harness to a Jupyter server and share a kernel with the agent. 
    ```
 
 2. Restart the app after the first install. In the left sidebar, open **Jupyter Manager → Manage servers**.
-3. Enter your JupyterLab URL (for example, `https://lab.example.com/lab`), choose a password, token or proxy cookie, and click **Connect**.
+3. Under **Add server**, choose how to connect.
+   - **Local server** — Find the port, click **Use details**, review the name and authentication method, then click **Verify and add**. Leave the token field blank to use an available local token. If you change the address, enter credentials for the new address.
+   - **Manual entry** — Enter your JupyterLab URL (for example, `https://lab.example.com/lab`), choose a password, token or proxy cookie, and click **Connect**.
 4. Click **Notebook** beside the composer and select a server. Enter `print(2 + 3)` and press `Shift+Enter`. You should see `5`.
 
 You can also ask the agent to use a connected server. For example:
@@ -33,6 +35,53 @@ Pages on the same server in one conversation share a kernel and project director
 | Manage pages | Click the page name to switch or reopen a notebook. Use **⋯** to rename, close or delete it. Open up to 12 pages per conversation. |
 | Open and save | ↑ imports and ↓ exports `.ipynb` files. Click the folder at the bottom to select a remote project, open a copy or save now. |
 | Control context | Click **Context sync** to preview or remove queued items. Smart includes code and output excerpts. Compact sends status and errors. Off stops automatic updates. |
+| Quote a cell | Click the quotation marks to include saved code or Markdown. Save drafts first. Use **Quote output** or **Quote error** below a result to include that run. |
+
+### Check progress and revisit a run
+
+You can submit several different cells in succession. **Preparing** covers connection and project setup. **Queued** means another request is ahead of this one. **Running** means the request has been sent to the kernel. The result shows execution time, server and kernel ID. Wait time includes preparation and queueing. Waits under 100 ms are visible in history. After switching servers or kernels, check the original environment shown next to older results.
+
+Click **History** below the code and select a run to inspect its source and results or quote an error. Save your draft before confirming **Restore code**. This replaces only the saved source. It never runs the code or rolls back outputs, variables or files.
+
+History stays on this machine. Each cell retains up to five runs within a 1 MiB budget per page. The oldest entries expire first. Long entries show excerpts, and incomplete code cannot be restored. Clearing outputs preserves history. **Clear history** removes the cell’s saved runs. Remove any queued references separately. Exported `.ipynb` files exclude history.
+
+### Enlarge and compare charts
+
+Click an output image to enlarge it. Use the toolbar or `+` and `-` to zoom, `0` to fit and `Esc` to close. Click **Pin image**, rerun the cell and pin the new plot. Click the pin at the bottom to compare them. You can also pin an image from history.
+
+Pin up to four distinct static images across pages in the same conversation. Pins survive reloads in this tab. A chart may become unavailable if its image leaves the cache.
+
+### Use variables from JupyterLab
+
+1. In JupyterLab, run a notebook and leave the kernel running.
+2. In the DSH Notebook panel, select the same server. Click the kernel status at the bottom, choose the file path, review the affected pages and click **Connect**. The target kernel must be idle.
+3. When **Shared kernel** appears, try asking “List the Python variables, identify the DataFrames and show me the column names and types in df.”
+
+All pages on that server in this conversation use the selected kernel. They share variables and the kernel’s working directory. The documents and unsaved edits remain separate. DSH saves panel copies in the DSH project. If the save target is the selected JupyterLab file, autosave pauses. Save a copy to continue. An interrupt affects other clients. Click the kernel status and choose **Disconnect** to leave the JupyterLab kernel running. Switching also leaves the previous DSH kernel running. If a shared kernel disappears, reconnect or disconnect before running again.
+
+The agent can inspect an existing idle Python kernel without adding cells. The list includes names, types and shapes. A named DataFrame also returns names and types for its first eight columns. Request a preview of a specific variable for up to five rows and eight columns. Variable names, column names and requested samples enter the conversation.
+
+### Browse variables and DataFrames
+
+Click **Variables** at the bottom of the notebook to search public variables by name or type. The list shows names, types and shapes. Select an item to request a small sample. Browsing requires a connected, idle Python kernel. It never starts a kernel, inserts a cell or automatically sends samples to the agent.
+
+Click a pandas DataFrame to open a read-only table. After running a single name such as `df` and getting a table, you can also click **Open live table** below the output. The table reads the **current value** in the kernel, which may differ from the saved output. Refresh after changing the variable in JupyterLab.
+
+- Click a column name to cycle through ascending, descending and original order. Search matches literal text across all rows in the visible columns, ignoring case. Click the funnel beside a column name to limit the search to that column.
+- Page through rows and columns independently. Expand the table or copy the visible page with headers and index. Sorting and filtering preserve the original index and leave the variable unchanged.
+- Long values are shortened and large pages may shrink. Sorting and filtering together can scan up to 100,000 values, subject to a text limit. If you hit the limit, remove sorting, filter just one column or page through the original table.
+
+### Trace cell dependencies
+
+Click **Dependencies** at the bottom of the notebook. Choose a cell number to see its inputs, direct consumers and indirectly affected cells. Click a linked number to jump to its source. Orange dots mark cells worth checking before rerunning.
+
+Analysis runs locally on the current page’s Python code in document order, including unsaved drafts. It never runs cells automatically. Dynamic code, variables from other pages and out-of-order execution can make the result incomplete.
+
+### Quote a run
+
+Select references across pages, then ask a question in chat. Click a reference at the bottom to preview it or **×** to remove it. References go to the agent at its next step and never start a conversation. They work with automatic sync off and survive changes to the sync mode.
+
+References capture excerpts at the time you click. Outputs and errors include the code that produced them when available, even after edits. Older files with missing execution details are marked accordingly. Images are described by type only. You can quote multiple runs of the same cell.
 
 ### Remote terminal
 
@@ -57,6 +106,8 @@ In the left sidebar, find notebooks by server, project or conversation. Click a 
 ![Notebook tasks, run status and server kernels in Jupyter Manager](docs/images/manager-en.png)
 
 Kernels keep running after a conversation ends. Use **Server kernels** to interrupt, restart or shut down a kernel. Restarting or shutting down clears variables for all attached clients.
+
+Opening **Manage servers** checks for Jupyter servers running under your account on the DeepSeek Harness machine and reachable at `127.0.0.1`. Discovery and **Use details** leave saved connections unchanged. Click **Check again** if you start Jupyter later. Enter the address manually if Jupyter uses a different runtime directory or listens only on another address. If a saved server's token changes after a restart, update it under **Edit**.
 
 ## Connections and data
 
@@ -103,7 +154,7 @@ You can also configure multiple servers in the plugin entry in `$DSH_PROFILE_DIR
 
 The agent starts with `jupyter_status`, `jupyter_execute`, `jupyter_notebook` and `jupyter_terminal`. Ask it to add a server or manage a kernel and it can use `jupyter_status` to enable `jupyter_connect` or `jupyter_kernel` for the next step. Turning off context sync leaves tool access unchanged.
 
-- Remote saves require writable Contents API access and a filesystem shared with the kernel. Python kernels change directories when you switch projects. Other kernels receive the path only at startup.
+- Remote saves require writable Contents API access. Kernels started by DSH need a filesystem shared with the server. DSH changes the Python working directory when you switch projects. Other kernels receive the path only at startup. Attaching to an existing kernel preserves its working directory.
 - Importing or exporting `.ipynb` may drop content. The panel reports losses. HTML is sanitized and widgets render statically. LaTeX and JSON rich output, code completion and debugging are unavailable.
 
 </details>

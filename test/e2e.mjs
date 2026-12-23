@@ -16,6 +16,7 @@
  *   JUPYTER_TEST_PASSWORD  set to exercise the password/login flow instead of a token
  *   JUPYTER_TEST_URL_2     optional second connection; defaults to the `localhost` spelling of
  *                          JUPYTER_TEST_URL (the same server reached through another name)
+ *   JUPYTER_TEST_RUNTIME_DIR  opt in to local discovery using the test server's private runtime dir
  */
 
 import assert from 'node:assert/strict'
@@ -324,6 +325,55 @@ await check('server management works without a conversation and refreshes open p
   }
 })
 
+if (process.env.JUPYTER_TEST_RUNTIME_DIR) {
+  await check('local discovery only saves a named connection on explicit, verified add', async () => {
+    const savedHome = process.env.DSH_HOME
+    const savedDir = process.env.JUPYTER_RUNTIME_DIR
+    const home = path.join(stateDirectory, 'discovery')
+    const file = path.join(home, 'jupyterlab', 'servers.json')
+    process.env.DSH_HOME = home
+    process.env.JUPYTER_RUNTIME_DIR = process.env.JUPYTER_TEST_RUNTIME_DIR
+    let isolated
+    let model
+    try {
+      isolated = new JupyterRuntime({})
+      model = new Notebooks({ execute: () => {} })
+      const tasks = new JupyterTasks(isolated, model)
+      const events = []
+      model.subscribe('watch', event => events.push(event.type))
+      const discovery = await tasks.discover()
+      const secret = PASSWORD ?? TOKEN ?? EMBEDDED_TOKEN
+      assert.ok(!JSON.stringify(discovery).includes(secret), 'discovery exposed a credential')
+      const candidate = discovery.candidates.find(item => item.url === FIRST_KEY)
+      assert.ok(candidate?.id, 'the running local test server was not discovered')
+      assert.equal(candidate.port, Number(new URL(FIRST_KEY).port))
+      assert.equal(candidate.authMode, PASSWORD === undefined ? 'token' : 'password')
+      assert.deepEqual(tasks.connections().servers, [])
+      assert.equal(existsSync(file), false)
+      assert.deepEqual(events, [])
+
+      const add = name => tasks.command({
+        action: 'connectServer', localId: candidate.id, url: candidate.url, name,
+        ...(PASSWORD === undefined ? { useLocalToken: true } : { password: PASSWORD }),
+      })
+      const result = await add('Local analysis')
+      assert.equal(result.server, FIRST_KEY)
+      assert.ok(!JSON.stringify([result, tasks.connections()]).includes(secret), 'adding exposed a credential')
+      assert.equal((await isolated.probe()).key, FIRST_KEY)
+      await assert.rejects(add('Duplicate'))
+      assert.deepEqual(tasks.connections().servers.map(item => item.name), ['Local analysis'])
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).servers.map(item => item.name), ['Local analysis'])
+      assert.deepEqual(events, ['notebook'])
+    } finally {
+      model?.dispose()
+      isolated?.dispose()
+      process.env.DSH_HOME = savedHome
+      if (savedDir === undefined) delete process.env.JUPYTER_RUNTIME_DIR
+      else process.env.JUPYTER_RUNTIME_DIR = savedDir
+    }
+  })
+}
+
 await check('global task manager starts a saved run, interrupts its kernel and cleans all bindings on shutdown', async () => {
   const session = 'managed-e2e'
   const model = new Notebooks({
@@ -406,6 +456,20 @@ await check('real panel execution reaches pre-step once, with matching preview a
 
 const session = 'e2e-session'
 let firstKernel
+await check('variable inspection never creates a kernel or project, including on a non-Python binding', async () => {
+  assert.equal((await runtime.variables(session)).status, 'not_started')
+  assert.equal(runtime.taskBindings(FIRST_KEY).has(session), false)
+  const test = new JupyterRuntime({ url: URL_UNDER_TEST, ...credentialFields(URL_UNDER_TEST) })
+  test.sessionKernel = async () => ({ name: 'unavailable-other-language', state: 'idle' })
+  test.ensureKernel = async () => assert.fail('must not open a kernel')
+  try {
+    assert.equal((await test.variables(session)).status, 'unsupported')
+    test.sessionKernel = async () => ({ name: 'python3', state: 'busy' })
+    assert.equal((await test.variables(session)).status, 'busy')
+  } finally {
+    test.dispose()
+  }
+})
 await check('first execution starts a kernel and returns stdout plus the final value', async () => {
   const result = await runtime.execute(session, 'x = 41\nprint("hello from the kernel")\nx')
   firstKernel = result.kernelId
@@ -415,6 +479,192 @@ await check('first execution starts a kernel and returns stdout plus the final v
   assert.equal(summary.stdout, 'hello from the kernel\n')
   assert.equal(summary.result, '41')
   assert.equal(typeof result.executionCount, 'number')
+})
+await check('variable metadata and preview are bounded and do not call user hooks or consume history', async () => {
+  const before = await runtime.execute(session, `
+calls = []
+class Custom(list):
+    def __repr__(self): calls.append("repr"); return "secret"
+    def __len__(self): calls.append("len"); return 0
+    @property
+    def shape(self): calls.append("shape"); return (1,)
+custom = Custom()
+items = [custom, "private", 2, 3, 4, 5, 6]
+表 = {"key": 1}
+try:
+    import pandas as pd
+except ImportError:
+    pass
+else:
+    df_probe = pd.DataFrame({str(i): range(9) for i in range(12)})
+    print("has pandas")
+_before = set(globals())
+`)
+  assert.equal(before.status, 'ok')
+  const first = await runtime.variables(session, { count: 1 })
+  assert.equal(first.kernelId, firstKernel)
+  assert.equal(first.nextFrom, 2)
+  assert.equal(first.variables.length, 1)
+  const rest = await runtime.variables(session, { from: first.nextFrom })
+  assert.equal(rest.total, first.total)
+  assert.ok(!rest.variables.some(v => v.name === first.variables[0].name))
+  assert.doesNotMatch(JSON.stringify(rest), /private|secret/)
+  const inspect = async name => (await runtime.variables(session, { name, preview: true })).variables[0]
+  assert.deepEqual(await inspect('custom'), { name: 'custom', type: 'Custom' })
+  assert.deepEqual((await inspect('items')).preview, [['<Custom>'], ['private'], ['2'], ['3'], ['4']])
+  assert.deepEqual((await inspect('表')).preview, [['key', '1']])
+  assert.equal(await inspect('no_such_name'), undefined)
+  if (summarizeOutputs(before.outputs).stdout.includes('has pandas')) {
+    const [metadata] = (await runtime.variables(session, { name: 'df_probe' })).variables
+    assert.deepEqual(metadata.shape, [9, 12])
+    assert.equal(metadata.columns.length, 8)
+    assert.equal(metadata.dtypes.length, 8)
+    assert.equal(metadata.preview, undefined)
+    const { preview } = await inspect('df_probe')
+    assert.equal(preview.length, 5)
+    assert.equal(preview[0].length, 8)
+  }
+  // A remount should see existing bindings without touching remote project initialization.
+  const other = new JupyterRuntime({ url: URL_UNDER_TEST, ...credentialFields(URL_UNDER_TEST), maxOutputChars: 60 })
+  other.projects = { prepare: () => assert.fail('inspection changed project') }
+  try {
+    const page = await other.variables(session)
+    assert.equal(page.truncated, true)
+    assert.ok(JSON.stringify(page.variables).length <= 60)
+    const detail = await other.variables(session, { name: 'items', preview: true })
+    assert.equal(detail.truncated, true)
+    assert.deepEqual(detail.variables, [{ name: 'items', type: 'list', shape: [7] }])
+  } finally {
+    other.dispose()
+  }
+  const after = await runtime.execute(session, 'print(calls, [k for k in globals() if k not in _before and not k.startswith("_")])')
+  assert.equal(after.executionCount, before.executionCount + 1)
+  assert.equal(summarizeOutputs(after.outputs).stdout, '[] []\n')
+})
+await check('the browser searches names and types, checks its binding and reads values only on detail requests', async () => {
+  const read = options => runtime.variables(session, { server: FIRST_KEY, expectedKernelId: firstKernel, mode: 'list', ...options })
+  assert.equal((await read({ expectedKernelId: 'stale' })).status, 'changed')
+  assert.equal((await read({ isCurrent: () => false })).status, 'changed')
+  const list = await read({ search: 'ITEMS', name: 'items', preview: true })
+  assert.ok(list.variables.some(item => item.name === 'items'))
+  assert.doesNotMatch(JSON.stringify(list), /private|preview/)
+  const types = await read({ search: 'LiSt', count: 1 })
+  assert.equal(types.variables[0].type, 'list')
+  assert.equal(types.nextFrom, 2)
+  const more = await read({ search: 'LiSt', from: 2, count: 1 })
+  assert.notEqual(more.variables[0].name, types.variables[0].name)
+  assert.equal((await read({ mode: 'detail', name: 'items' })).variables[0].preview[1][0], 'private')
+  assert.equal((await read({ mode: 'detail', name: 'missing_name' })).total, 0)
+  assert.equal((await read({ mode: 'table', name: 'items' })).status, 'not_dataframe')
+  assert.equal((await read({ mode: 'table', name: 'missing_name' })).status, 'not_found')
+})
+await check('DataFrame pages preserve duplicate labels and original row order, never comparing unknown objects', async () => {
+  const before = await runtime.execute(session, `
+if "pd" in globals():
+    class Unknown:
+        def __str__(self): calls.append("str"); return "hidden"
+        def __repr__(self): calls.append("repr"); return "hidden"
+        def __lt__(self, other): calls.append("lt"); return False
+    df_grid = pd.DataFrame([[2, "x.*", Unknown()], [10, "绿", Unknown()], [10, "x", None], [None, "B", None]],
+        columns=["v","v","unknown"], index=["A","B","B","C"])
+    df_large = pd.DataFrame({"v":range(100001)})
+    df_long = pd.DataFrame({str(i): ["字"*1000]*50 for i in range(8)})
+    df_empty = pd.DataFrame()
+    class Metadata:
+        def __deepcopy__(self, memo): calls.append("metadata.copy"); return self
+    df_meta = pd.DataFrame({"x": [1]})
+    metadata = Metadata()
+    df_meta.attrs["meta"] = metadata
+    df_time = pd.DataFrame({
+        "duration": pd.to_timedelta(["2 days", "10 days", "1 day", "-1 day", "-3 days"]),
+        "stamp": pd.Series([pd.Timestamp("2024-11-03T01:10:00-05:00"),
+                            pd.Timestamp("2024-11-03T01:50:00-04:00"), pd.NaT, pd.NaT, pd.NaT], dtype=object)
+    })
+    calls.clear()
+    print("has pandas")
+`)
+  assert.equal(before.status, 'ok')
+  if (!summarizeOutputs(before.outputs).stdout.includes('has pandas')) return
+  const page = options => runtime.variables(session, { mode: 'table', expectedKernelId: firstKernel, name: 'df_grid', ...options })
+  const first = await page({ count: 2, columnCount: 2 })
+  assert.equal(first.status, 'ok')
+  assert.deepEqual(first.table.shape, [4, 3])
+  assert.deepEqual(first.table.columns, ['v', 'v'])
+  assert.deepEqual(first.table.rows, [['2.0', 'x.*'], ['10.0', '绿']])
+  assert.equal(first.table.nextFrom, 3)
+  const second = await page({ from: 3, columnFrom: 2 })
+  assert.deepEqual(second.table.index, ['B', 'C'])
+  assert.deepEqual(second.table.rows, [['x', null], ['B', null]])
+  const sorted = await page({ sortColumn: 1, direction: 'desc' })
+  assert.deepEqual(sorted.table.rows.map(row => row[1]), ['绿', 'x', 'x.*', 'B'])
+  assert.deepEqual(sorted.table.index, ['B', 'B', 'A', 'C'])
+  const objects = await page({ sortColumn: 3, filterColumn: 3, search: 'unknown' })
+  assert.deepEqual(objects.table.rows.map(row => row[2]), ['<Unknown>', '<Unknown>'])
+  assert.deepEqual((await page({ search: '.*', filterColumn: 2, columnCount: 1 })).table.rows, [['2.0']])
+  assert.equal((await page({ search: '绿', columnCount: 1 })).table.total, 0)
+  assert.equal((await page({ search: '绿' })).table.total, 1)
+  assert.equal((await page({ search: '"); calls.append("input"); #' })).table.total, 0)
+  assert.equal((await page({ sortColumn: 4 })).status, 'changed')
+  assert.deepEqual((await page({ name: 'df_meta' })).table.rows, [['1']])
+  const detail = await runtime.variables(session, { name: 'df_meta', preview: true })
+  assert.deepEqual(detail.variables[0].preview, [['1']])
+  const order = async (sortColumn, direction) => (await page({ name: 'df_time', sortColumn, direction })).table.index
+  assert.deepEqual(await order(1, 'asc'), ['4', '3', '2', '0', '1'])
+  assert.deepEqual(await order(1, 'desc'), ['1', '0', '2', '3', '4'])
+  assert.deepEqual(await order(2, 'asc'), ['1', '0', '2', '3', '4'])
+  assert.deepEqual(await order(2, 'desc'), ['0', '1', '2', '3', '4'])
+  assert.deepEqual((await page({ name: 'df_empty' })).table.shape, [0, 0])
+  assert.equal((await page({ name: 'df_large', sortColumn: 1 })).status, 'too_large')
+  assert.deepEqual((await page({ name: 'df_large', from: 100001 })).table.rows, [['100000']])
+  const clipped = (await page({ name: 'df_long', count: 50 })).table
+  assert.equal(clipped.truncated, true)
+  assert.equal(clipped.nextFrom, clipped.rows.length + 1)
+  assert.equal(clipped.rows[0][0].length, 97)
+  assert.ok(JSON.stringify(clipped).length <= 20000)
+  const after = await runtime.execute(session, 'assert df_meta.attrs["meta"] is metadata\nprint(calls, df_grid.iloc[:, 1].tolist())')
+  assert.equal(after.executionCount, before.executionCount + 1)
+  assert.equal(summarizeOutputs(after.outputs).stdout.trim(), "[] ['x.*', '绿', 'x', 'B']")
+})
+await check('a running cell cannot be interrupted or delayed by variable inspection', async () => {
+  let probe
+  const run = await runtime.execute(session, 'import time\nprint("started", flush=True)\ntime.sleep(0.3)\nprint("finished")', {
+    onOutput: () => { probe ??= runtime.variables(session) },
+  })
+  assert.equal((await probe).status, 'busy')
+  assert.equal(run.status, 'ok')
+  assert.match(summarizeOutputs(run.outputs).stdout, /finished/)
+})
+await check('two panel submissions separate queue wait from execution and preserve the actual kernel', async () => {
+  const model = new Notebooks({ execute: (...args) => runtime.execute(...args) })
+  const events = []
+  const off = model.subscribe(session, event => {
+    if (event.type === 'cell') events.push(event.cell)
+  })
+  try {
+    const [slow, next] = (await model.command(session, { action: 'addCell', source: 'print("second")' })).cells
+    await model.command(session, { action: 'runCell', id: slow.id, source: '__import__("time").sleep(0.3)' })
+    await model.command(session, { action: 'runCell', id: next.id })
+    await model.idle(session)
+    const phases = id => events.filter(cell => cell.id === id && cell.phase).map(cell => cell.phase)
+    assert.deepEqual(phases(slow.id), ['preparing', 'executing'])
+    assert.deepEqual(phases(next.id), ['preparing', 'queued', 'executing'])
+    const [first, second] = (await model.view(session)).cells
+    for (const cell of [first, second]) {
+      assert.equal(cell.status, 'ok')
+      assert.equal(cell.phase, undefined)
+      assert.equal(cell.runServer, FIRST_KEY)
+      assert.equal(cell.runKernelId, firstKernel)
+      assert.equal(cell.waitMs, cell.executingAt - cell.startedAt)
+    }
+    assert.ok(first.durationMs >= 250)
+    assert.ok(second.waitMs >= 200)
+    assert.ok(second.executingAt >= first.executingAt + first.durationMs)
+    assert.deepEqual(first.outputs, [])
+    assert.equal(second.outputs[0].text, 'second\n')
+  } finally {
+    off()
+    model.dispose()
+  }
 })
 await check('concurrent first executions share a kernel and one execution queue', async () => {
   const key = 'parallel-start'
@@ -535,6 +785,120 @@ await check('attaching to a missing kernel fails clearly', async () => {
     () => runtime.kernelAction(session, 'attach', { kernelId: '00000000-0000-0000-0000-000000000000' }),
     /does not exist/,
   )
+})
+
+await check('attach by notebook path preserves external state and cwd across remount, detach and replacement', async () => {
+  const owner = 'jupyterlab-' + Date.now()
+  const id = owner + '-panel'
+  const file = owner + '.ipynb'
+  const client = runtime.client(FIRST_KEY)
+  const createRuntime = () => new JupyterRuntime({ url: URL_UNDER_TEST, ...credentialFields(URL_UNDER_TEST) })
+  let panel = createRuntime()
+  const model = new Notebooks({
+    directory: path.join(stateDirectory, 'shared'),
+    servers: () => ({ configured: true, default: FIRST_KEY, servers: panel.servers() }),
+    execute: (...args) => panel.execute(...args),
+    kernelInfo: (key, options) => panel.sessionKernel(key, { allowOffline: true, ...options }),
+  })
+  model.setKernelAction((action, key, options) =>
+    panel.kernelAction(key, action === 'attachKernel' ? 'attach' : 'detach', options))
+  let lab, original, replacement
+  try {
+    const { kernelId } = await runtime.execute(owner, 'import os\noriginal_cwd = os.getcwd()\nfrom_lab = 41')
+    lab = await client.json('/api/sessions', { method: 'POST', json: {
+      type: 'notebook', name: file, path: file, kernel: { id: kernelId },
+    } })
+    assert.equal(lab.kernel.id, kernelId)
+    const inventory = await new JupyterTasks(panel, model).list(FIRST_KEY)
+    assert.deepEqual(inventory.kernels.find(row => row.id === kernelId).notebookPaths, [file])
+    original = (await panel.execute(id, 'local_only = 123')).kernelId
+    const { notebookId } = await model.view(id)
+    const attach = { action: 'attachKernel', notebookId, server: FIRST_KEY, kernelId, path: file, expectedKernelId: original }
+    const detach = { action: 'detachKernel', notebookId, server: FIRST_KEY, kernelId }
+    await assert.rejects(model.command(id, { ...attach, expectedKernelId: null }), /Kernel changed/)
+    await assert.rejects(model.command(id, { ...attach, path: 'stale.ipynb' }), /changed/)
+    assert.equal((await model.view(id)).kernel.id, original)
+    assert.equal(summarizeOutputs((await panel.execute(id, 'print(local_only)')).outputs).stdout, '123\n')
+
+    const running = panel.execute(id, 'pass')
+    await assert.rejects(panel.kernelAction(id, 'attach', { kernelId }), /Wait for execution/)
+    await running
+    const attaching = model.command(id, attach)
+    assert.equal(panel.isSharedPath(id, FIRST_KEY, file), true)
+    await assert.rejects(panel.execute(id, 'print("wrong kernel")'), /changing/)
+    const attached = await attaching
+    assert.equal(attached.kernel.shared, true)
+    assert.equal(attached.kernel.path, file)
+    assert.equal(attached.kernel.id, kernelId)
+    assert.ok(await client.getKernel(original), 'attaching disconnected the old channel but should not destroy its kernel')
+    panel.projects = new RemoteProjects(panel, () => undefined)
+    const checkShared = async () => {
+      const result = await panel.execute(id, 'print(from_lab + 1, os.getcwd() == original_cwd)')
+      assert.equal(result.project, undefined)
+      assert.equal(summarizeOutputs(result.outputs).stdout, '42 True\n')
+    }
+    await checkShared()
+    panel.dispose()
+    panel = createRuntime()
+    panel.projects = new RemoteProjects(panel, () => undefined)
+    const restored = await model.view(id)
+    assert.equal(restored.kernel.shared, true)
+    assert.equal(restored.kernel.path, file)
+    assert.equal(panel.isSharedPath(id, FIRST_KEY, file), true)
+    assert.equal(panel.openChannelCount, 0)
+    await checkShared()
+    await assert.rejects(panel.kernelAction(id, 'restart'), /shared/)
+    await assert.rejects(panel.kernelAction(id, 'shutdown'), /shared/)
+    await assert.rejects(model.command(id, { ...detach, kernelId: original }), /changed/)
+    const unavailable = panel.client(FIRST_KEY)
+    const getKernel = unavailable.getKernel
+    unavailable.getKernel = async () => { throw new Error('offline') }
+    try {
+      await assert.rejects(panel.sessionKernel(id), /offline/)
+      const offline = await model.view(id)
+      assert.equal(offline.kernel.state, 'unavailable')
+      assert.equal(offline.kernel.shared, true)
+      assert.equal(offline.kernel.path, file)
+      assert.equal((await model.command(id, detach)).kernel, undefined)
+    } finally {
+      unavailable.getKernel = getKernel
+    }
+    assert.equal(panel.isSharedPath(id, FIRST_KEY, file), false)
+    assert.equal(panel.taskBindings(FIRST_KEY).has(id), false)
+    assert.equal(panel.openChannelCount, 0)
+    await panel.kernelAction(id, 'attach', { kernelId })
+    await checkShared()
+    panel.projects = undefined
+    replacement = (await panel.kernelAction(id, 'start')).kernelId
+    assert.notEqual(replacement, kernelId)
+    const result = await runtime.execute(owner, 'print(from_lab, os.getcwd() == original_cwd)')
+    assert.equal(summarizeOutputs(result.outputs).stdout, '41 True\n')
+
+    await model.command(id, { ...attach, expectedKernelId: replacement })
+    const tasks = new JupyterTasks(panel, model)
+    const events = []
+    model.subscribe(id, event => events.push(event.type))
+    await tasks.command({ server: FIRST_KEY, action: 'restart', kernelId, confirm: true })
+    assert.deepEqual(events, ['notebook'])
+    assert.equal((await model.view(id)).kernel.shared, true)
+    panel.projects = new RemoteProjects(panel, () => undefined)
+    const restarted = await panel.execute(id, 'print("from_lab" in globals())')
+    assert.equal(restarted.project, undefined)
+    assert.equal(summarizeOutputs(restarted.outputs).stdout, 'False\n')
+    await client.json('/api/sessions/' + encodeURIComponent(lab.id), { method: 'DELETE' })
+    lab = undefined
+    panel.dispose()
+    panel = createRuntime()
+    assert.equal((await model.view(id)).kernel?.state, 'dead')
+    await assert.rejects(panel.execute(id, 'pass'), /Shared kernel unavailable/)
+    assert.equal((await model.command(id, detach)).kernel, undefined)
+  } finally {
+    panel.dispose()
+    model.dispose()
+    if (lab?.id) await client.json('/api/sessions/' + encodeURIComponent(lab.id), { method: 'DELETE', allowStatus: [404] })
+    await runtime.kernelAction(owner, 'shutdown')
+    for (const kernelId of [original, replacement]) if (kernelId) await client.shutdownKernel(kernelId)
+  }
 })
 
 console.log('\nproxy cookie (SSO / access proxy)')

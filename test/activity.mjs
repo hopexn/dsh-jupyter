@@ -514,6 +514,87 @@ await check('a pending note rides with the next step, once', async () => {
   assert.equal(second.messages.length, 1, 'the note is not repeated')
 })
 
+await check('manual references remain explicit, bounded and deliver once even when sync is off', async () => {
+  const activity = new NotebookActivity()
+  const { ctx, handlerFor } = captureContext()
+  const page = { id: 'p', name: 'Analysis', mode: 'off' }
+  const notebooks = { contextPage: () => ({ ...page, name: 'unrelated' }), revision: () => 6, outline: () => 'private outline' }
+  registerContextInjection(ctx, { activity, notebooks })
+  const handler = handlerFor('agent/pre-step')
+  const event = { ...edit, type: 'reference', part: 'source', rev: 4 }
+  const session = 'session-a'
+  activity.record(session, edit, page)
+  activity.record(session, event, page)
+  const [selected] = activity.list(session)
+  activity.record(session, { ...event, rev: 5, source: 'selected' }, page)
+  activity.remove(session, selected.uid)
+  const [replacement] = activity.list(session)
+  assert.equal(replacement.key, selected.key)
+  assert.equal(replacement.rev, 5)
+  assert.equal(replacement.cellId, event.id)
+  assert.equal(replacement.notebookId, page.id)
+  assert.equal(replacement.part, 'source')
+  assert.equal(replacement.text, undefined)
+  const preview = activity.message(session, notebooks).content[0].text
+  assert.match(preview, /selected/)
+  assert.doesNotMatch(preview, /unrelated|private outline|x = 2/)
+  await step(handler, { step: 1, decision: { kind: 'enter', messages: [] } })
+  await step(handler, { aborted: true })
+  assert.equal(activity.pending(session), 1)
+  const result = await step(handler)
+  assert.equal(result.messages.at(-1).source.kind, 'jupyterlab')
+  assert.equal(result.messages.at(-1).content[0].text, preview)
+  assert.equal((await step(handler)).messages.length, 1)
+})
+
+await check('quoting historical code keeps newer edits and distinguishes runs even if the kernel counter repeats', () => {
+  const activity = new NotebookActivity()
+  const page = { id: 'p', name: 'Tests', server: 'https://example.test' }
+  activity.record('s', edit, page)
+  const quote = runId => activity.record('s', {
+    ...edit, type: 'reference', part: 'source', runId, rev: 12, finishedAt: 1000, sourceChanged: true,
+    execution: { rev: 3, status: 'ok', source: runId + '()', executionCount: 1 },
+  }, page)
+  quote('first')
+  quote('second')
+  const before = activity.list('s')
+  quote('first')
+  const after = activity.list('s')
+  assert.deepEqual(after.map(note => note.runId), [undefined, 'second', 'first'])
+  assert.equal(after[0].type, 'edit')
+  assert.notEqual(before[1].uid, after[2].uid)
+  assert.equal(after[2].finishedAt, 1000)
+  const body = activity.message('s').content[0].text
+  assert.match(body, /1970-01-01T00:00:01.000Z/)
+  assert.match(body, /second\(\)[\s\S]*first\(\)/)
+  assert.doesNotMatch(body, /Output:/)
+})
+
+await check('automatic updates cannot evict a manual snapshot or make a failed addition destructive', () => {
+  const activity = new NotebookActivity()
+  const page = { id: 'p', name: 'Report' }
+  const record = event => activity.record('s', event, page)
+  const chosen = { ...edit, type: 'reference', part: 'source', rev: 4 }
+  for (let i = 0; i < 8; ++i) record({ ...chosen, id: String(i), source: 'chosen-' + i })
+  const before = activity.list('s')
+  for (let i = 0; i < 9; ++i) record({ ...edit, id: String(i) })
+  assert.deepEqual(activity.list('s'), before)
+  assert.throws(() => record({ ...chosen, id: '9' }), /Too many references/)
+  assert.deepEqual(activity.list('s'), before)
+  activity.remove('s', before[0].uid)
+  record({ ...chosen, id: '9' })
+  assert.equal(activity.pending('s'), 8)
+  assert.doesNotMatch(activity.message('s').content[0].text, /chosen-0/)
+  activity.forget('s')
+  page.server = 'https://example.test/' + 'x'.repeat(180)
+  for (let i = 0; i < 4; ++i) record({ ...chosen, id: String(i), source: 'z'.repeat(9000) })
+  record(edit)
+  const snapshot = activity.message('s').content[0].text
+  assert.ok(snapshot.length <= 6000)
+  assert.throws(() => record({ ...chosen, id: '5', source: 'z'.repeat(9000) }), /Too many references/)
+  assert.equal(activity.message('s').content[0].text, snapshot)
+})
+
 await check('a rejected step keeps its notes for later', async () => {
   const activity = new NotebookActivity()
   const { ctx, handlerFor } = captureContext()

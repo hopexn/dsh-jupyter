@@ -307,9 +307,11 @@ await check('the execute and kernel tools expose an optional server argument', (
     assert.ok(!(schema.parameters.required ?? []).includes('server'), `${name}.server must be optional`)
   }
 })
-await check('the notebook tool publishes its five actions', () => {
+await check('the notebook tool publishes six actions including variable inspection', () => {
   const schema = ctx.tools.schemas().find((entry) => entry.name === 'jupyter_notebook')
-  assert.deepEqual(schema.parameters.properties.action.enum, ['read', 'add', 'update', 'delete', 'run'])
+  assert.deepEqual(schema.parameters.properties.action.enum, ['read', 'add', 'update', 'delete', 'run', 'variables'])
+  assert.equal(schema.parameters.properties.name.type, 'string')
+  assert.equal(schema.parameters.properties.preview.type, 'boolean')
   assert.deepEqual(schema.parameters.required, ['action'])
 })
 await check('the plugin contributed system-prompt guidance', () => {
@@ -331,6 +333,15 @@ await check('jupyter_status can report configuration without a live probe', asyn
   assert.notEqual(result.isError, true, textOf(result))
   assert.match(textOf(result), /live state not requested/)
 })
+await check('variables refuses expressions, unscoped previews and invalid pages, and never creates a kernel', async () => {
+  for (const options of [{ name: 'x[0]' }, { name: 'len(x)' }, { preview: true }, { from: 0 }, { count: 101 }]) {
+    const result = await callTool(ctx, 'jupyter_notebook', { action: 'variables', ...options })
+    assert.equal(result.isError, true, textOf(result))
+  }
+  const empty = await callTool(ctx, 'jupyter_notebook', { action: 'variables' })
+  assert.notEqual(empty.isError, true, textOf(empty))
+  assert.match(textOf(empty), /not_started/)
+})
 await check('jupyter_execute runs code and returns stdout', async () => {
   const result = await callTool(ctx, 'jupyter_execute', { code: 'print("from a tool call")\n6 * 7' })
   assert.notEqual(result.isError, true, textOf(result))
@@ -343,6 +354,17 @@ await check('kernel state persists between tool calls', async () => {
   await callTool(ctx, 'jupyter_execute', { code: 'shared_state = "kept"' }, 'seed')
   const result = await callTool(ctx, 'jupyter_execute', { code: 'print(shared_state)' }, 'read')
   assert.match(textOf(result), /kept/)
+})
+await check('variables reads the active namespace with opt-in previews and leaves the notebook empty', async () => {
+  const query = { action: 'variables', name: 'shared_state' }
+  const metadata = await callTool(ctx, 'jupyter_notebook', query)
+  assert.notEqual(metadata.isError, true, textOf(metadata))
+  assert.match(textOf(metadata), /shared_state.+str/)
+  assert.doesNotMatch(textOf(metadata), /kept/)
+  const preview = await callTool(ctx, 'jupyter_notebook', { ...query, preview: true })
+  assert.notEqual(preview.isError, true, textOf(preview))
+  assert.match(textOf(preview), /kept/)
+  assert.match(textOf(await callTool(ctx, 'jupyter_notebook', { action: 'read' })), /no notebook/)
 })
 await check('a failing cell is reported as an error result, not a crash', async () => {
   const result = await callTool(ctx, 'jupyter_execute', { code: 'raise RuntimeError("tool-level boom")' })

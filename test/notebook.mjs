@@ -9,7 +9,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -18,6 +19,8 @@ import { NotebookActivity } from '../lib/activity.js'
 import { Notebooks, OutputRenderer, renderableOutputs } from '../lib/notebook.js'
 import { TASK_ROUTE, ASSET_ROUTE, DOWNLOAD_ROUTE, NOTEBOOK_ROUTE, STREAM_ROUTE, registerNotebookRoutes } from '../lib/routes.js'
 import { AssetStore } from '../lib/assets.js'
+import { variableQuery, readVariables } from '../lib/variables.js'
+import { tableQuery, readTable } from '../lib/table.js'
 
 let passed = 0
 const failures = []
@@ -1230,6 +1233,540 @@ function noteRecorder() {
 const LOCAL = { url: 'http://local.test:9003', token: 'local-secret' }
 const REMOTE = { url: 'http://remote.test:9002', password: 'remote-secret' }
 
+await check('preparation, queue and execution share one running lock and track the request actually sent', async () => {
+  const session = 'phase-panel'
+  const pending = new Map()
+  const connections = fakeConnections([LOCAL, REMOTE])
+  const model = connectedModel(connections, {
+    execute: (_, code, { onPhase }) => new Promise(resolve => pending.set(code, { onPhase, resolve })),
+  })
+  const events = []
+  const off = model.subscribe(session, event => events.push(event))
+  try {
+    const { cells: [a, b], notebookId } = await model.command(session, { action: 'addCell', source: 'first' })
+    const start = async (cell, source) => model.command(session, { action: 'runCell', id: cell.id, source })
+    const submitted = (await start(b)).cells[1]
+    assert.equal(submitted.phase, 'preparing')
+    pending.get('first').onPhase('executing', submitted.startedAt + 15)
+    const second = (await start(a, 'second')).cells[0]
+    pending.get('second').onPhase('queued')
+    const active = (await model.view(session)).cells
+    assert.deepEqual(active.map(cell => cell.phase), ['queued', 'executing'])
+    assert.ok(active.every(cell => cell.status === 'running'))
+    assert.equal(active[0].executingAt, undefined)
+    assert.equal(active[1].waitMs, 15)
+    const preview = await model.taskPreview(LOCAL.url, session, notebookId, 'running')
+    assert.equal(preview.running, 1)
+    assert.deepEqual(preview.cells.map(cell => cell.phase), ['queued', 'executing'])
+    const row = model.taskPages(LOCAL.url).find(page => page.session === session)
+    assert.equal(row.running, 2)
+    assert.equal(row.phase, 'executing')
+    await assert.rejects(start(a, 'wrong'), /already running/)
+    await assert.rejects(model.runCellNow(session, a.id), /already running/)
+    for (const action of ['runAll', 'clearAllOutputs', 'clearOutput', 'updateCell']) {
+      await assert.rejects(model.command(session, { action, id: a.id, kind: 'markdown' }), /finish/)
+    }
+    assert.equal((await model.view(session)).cells[0].source, 'second')
+    await model.command(session, { action: 'bindServer', server: REMOTE.url })
+    pending.get('first').resolve({ status: 'ok', kernelId: 'kernel-a', executionCount: 3, outputs: [], durationMs: 90 })
+    pending.get('second').onPhase('executing', second.startedAt + 105)
+    pending.get('second').resolve({ status: 'ok', kernelId: 'kernel-a', executionCount: 4, outputs: [], durationMs: 2 })
+    await model.idle(session)
+    const settled = (await model.view(session)).cells[0]
+    assert.equal(settled.runServer, LOCAL.url)
+    assert.equal(settled.runKernelId, 'kernel-a')
+    assert.equal(settled.waitMs, 105)
+    assert.equal(settled.durationMs, 2)
+    assert.equal(settled.phase, undefined)
+    const streamed = events.filter(e => e.cell?.id === a.id)
+    assert.deepEqual(streamed.map(e => e.cell.phase), ['preparing', 'queued', 'executing', undefined])
+    assert.ok(streamed.every((e, i) => !i || e.cell.rev > streamed[i - 1].cell.rev))
+    assert.doesNotMatch(JSON.stringify(events), /secret|runContext/)
+    model.dispose()
+    const restored = connectedModel(connections)
+    const prior = (await restored.view(session)).cells[0]
+    assert.equal(prior.status, 'idle')
+    assert.equal(prior.runStatus, 'ok')
+    assert.equal(prior.runServer, LOCAL.url)
+    assert.equal(prior.runKernelId, 'kernel-a')
+    assert.equal(prior.waitMs, 105)
+    const cleared = (await restored.command(session, { action: 'clearOutput', id: a.id })).cells[0]
+    assert.equal(cleared.runServer, undefined)
+    assert.equal(cleared.waitMs, undefined)
+    assert.equal(cleared.durationMs, null)
+    restored.dispose()
+  } finally {
+    off()
+    model.dispose()
+  }
+})
+
+await check('agent cells report retried timing and explicit remote provenance, never replay a live phase', async () => {
+  const session = 'phase-agent'
+  const connections = fakeConnections([LOCAL, REMOTE])
+  const model = connectedModel(connections)
+  try {
+    const recorder = model.beginAgentRun(session, 'x = 1')
+    const started = (await model.view(session)).cells.at(-1).startedAt
+    recorder.onPhase('executing', started + 3)
+    const mid = await model.command(session, { action: 'addCell', source: 'another' })
+    assert.equal(mid.cells[1].waitMs, 3)
+    const restored = connectedModel(connections)
+    const stale = (await restored.view(session)).cells[1]
+    assert.equal(stale.phase, undefined)
+    assert.equal(stale.waitMs, undefined)
+    assert.equal(stale.executingAt, undefined)
+    restored.dispose()
+    recorder.onPhase('queued')
+    assert.equal((await model.view(session)).cells[1].waitMs, undefined)
+    recorder.onPhase('executing', started + 404)
+    const result = recorder.finish({ status: 'ok', server: REMOTE.url, kernelId: 'kernel-b', durationMs: 6, outputs: [] })
+    assert.equal(result.waitMs, 404)
+    assert.equal(result.durationMs, 6)
+    assert.equal(result.runServer, REMOTE.url)
+    assert.equal(result.runKernelId, 'kernel-b')
+    assert.equal(result.phase, undefined)
+    const failed = model.beginAgentRun(session, 'pass').fail(new Error('cannot connect'))
+    assert.equal(failed.phase, undefined)
+    assert.equal(failed.executingAt, undefined)
+    assert.ok(failed.waitMs >= 0)
+    assert.equal(failed.durationMs, null)
+  } finally {
+    model.dispose()
+  }
+})
+
+function reference(view, part, cell = view.cells[0]) {
+  return { action: 'referenceCell', notebookId: view.notebookId, id: cell.id, ifRevision: cell.rev, part }
+}
+
+await check('history keeps the submitted source and actual provenance across edits, reruns, rebinding and reload', async () => {
+  const session = 'history-provenance'
+  const servers = fakeConnections([LOCAL, REMOTE])
+  const assets = new AssetStore({ directory: path.join(directory, 'run-assets') })
+  let finish
+  const model = connectedModel(servers, {
+    asset: (mime, base64) => assets.put(mime, base64),
+    execute: () => new Promise(resolve => { finish = resolve }),
+  })
+  const { notebookId, cells: [{ id }] } = await model.view(session)
+  await model.command(session, { action: 'runCell', id, source: 'old_fig()' })
+  await model.command(session, { action: 'updateCell', id, source: 'new_fig()' })
+  await model.command(session, { action: 'bindServer', server: REMOTE.url })
+  finish({ status: 'ok', executionCount: 7, durationMs: 55, kernelId: 'k1', outputs: [
+    { kind: 'display', data: { 'image/png': 'cGxvdA==' } },
+    { kind: 'result', data: { 'text/html': '<table><tr><td>old result</td></tr></table>' } },
+  ] })
+  await model.idle(session)
+  const events = []
+  model.subscribe(session, event => events.push(event))
+  await model.command(session, { action: 'runCell', id })
+  finish({ status: 'error', executionCount: 7, kernelId: 'k2', outputs: [
+    { kind: 'error', traceback: ['KeyError: missing'] },
+  ] })
+  await model.idle(session)
+  const current = await model.view(session)
+  assert.equal(current.cells[0].historyCount, 2)
+  assert.equal(events.at(-1).cell.historyCount, 2)
+  const publicData = [current, events, model.snapshot(session), await model.exportDocument(session),
+    await model.taskPreview(REMOTE.url, session, notebookId)]
+  assert.doesNotMatch(JSON.stringify(publicData), /"history":|runId|old_fig|old result|k1/)
+  model.dispose()
+  const activity = new NotebookActivity()
+  const restored = connectedModel(servers, { activity })
+  const { history: [recent, old] } = restored.runHistory(session, notebookId, id)
+  assert.equal(restored.size, 0, 'reading history alone does not resume the desk')
+  assert.equal(old.source, 'old_fig()')
+  assert.equal(old.server, LOCAL.url)
+  assert.equal(old.durationMs, 55)
+  assert.equal(old.kernelId, 'k1')
+  assert.match(old.outputs[0].url, /^api\/jupyterlab\/asset\?name=[0-9a-f]{20}\.png$/)
+  assert.equal(recent.status, 'error')
+  assert.equal(recent.server, REMOTE.url)
+  assert.equal(recent.source, 'new_fig()')
+  assert.ok(recent.finishedAt >= old.finishedAt)
+  assert.notEqual(recent.runId, old.runId)
+  assert.doesNotMatch(JSON.stringify(old), /secret|base64|cGxvdA/)
+  await restored.command(session, { action: 'setSyncMode', mode: 'off' })
+  for (const [part, { runId }] of [['source', old], ['source', recent], ['output', old], ['error', recent]]) {
+    await restored.command(session, { ...reference(current, part), runId, source: 'forged' })
+  }
+  const { notes, preview } = restored.syncState(session, true)
+  assert.deepEqual(notes.map(n => n.runId), [old.runId, recent.runId, old.runId, recent.runId])
+  assert.match(preview, /Historical run/)
+  assert.match(preview, /kernel=k1/)
+  assert.match(preview, /kernel=k2/)
+  assert.match(preview, /old_fig\(\)/)
+  assert.match(preview, /old result/)
+  assert.match(preview, /KeyError: missing/)
+  assert.match(preview, /current source differs/)
+  assert.doesNotMatch(preview, /forged|secret|base64|<table>/)
+})
+
+await check('history actions guard the page, cell version and run, and restore only complete source without executing', async () => {
+  const session = 'history-restore'
+  const runtime = fakeRuntime()
+  const model = new Notebooks({ directory, activity: new NotebookActivity(), ...runtime.runtime })
+  const { notebookId, cells: [{ id }] } = await model.view(session)
+  for (const source of ['first()', 'second()']) {
+    await model.command(session, { action: 'updateCell', id, source })
+    await model.runCellNow(session, id)
+  }
+  const view = await model.view(session)
+  const { history: [, old] } = model.runHistory(session, notebookId, id)
+  const restore = { ...reference(view, 'source'), action: 'restoreRun', runId: old.runId }
+  for (const action of ['restoreRun', 'clearHistory', 'referenceCell']) {
+    await assert.rejects(model.command(session, { ...restore, action, notebookId: 'wrong' }), /Notebook changed/)
+    await assert.rejects(model.command(session, { ...restore, action, ifRevision: undefined }), /Cell changed/)
+    if (action !== 'clearHistory') {
+      await assert.rejects(model.command(session, { ...restore, action, runId: 'missing' }), /no longer available/)
+    }
+  }
+  const result = await model.command(session, { ...restore, source: 'forged', kind: 'markdown', origin: 'agent' })
+  assert.equal(result.cells[0].source, old.source)
+  assert.equal(result.cells[0].kind, 'code')
+  assert.equal(result.cells[0].previousSource, null)
+  assert.equal(result.cells[0].unexecuted, true)
+  assert.equal(result.cells[0].executionCount, view.cells[0].executionCount)
+  assert.deepEqual(result.cells[0].outputs, view.cells[0].outputs)
+  assert.deepEqual(runtime.calls, ['first()', 'second()'])
+  await assert.rejects(model.command(session, restore), /Cell changed/)
+  const quote = { ...reference(result, 'output'), runId: old.runId }
+  await model.command(session, quote)
+  const cleared = await model.command(session, { ...quote, action: 'clearHistory' })
+  assert.equal(cleared.cells[0].historyCount, undefined)
+  assert.deepEqual(cleared.cells[0].outputs, result.cells[0].outputs)
+  assert.match(model.syncState(session, true).preview, /ran first/)
+  assert.deepEqual(model.runHistory(session, notebookId, id).history, [])
+  await assert.rejects(model.command(session, { ...quote, ifRevision: cleared.cells[0].rev }), /no longer available/)
+  model.dispose()
+  const cold = new Notebooks({ directory })
+  assert.deepEqual(cold.runHistory(session, notebookId, id).history, [])
+})
+
+await check('history drops old runs, excludes inline images, keeps a bounded error tail and refuses partial restores', async () => {
+  const session = 'history-limits'
+  const model = new Notebooks({ directory, execute: async (_, source) => {
+    if (source === 'offline') throw new Error('connection closed')
+    return { status: 'error', outputs: [
+      ...Array.from({ length: 40 }, () => ({ kind: 'result', data: { 'text/plain': 'tiny result' } })),
+      { kind: 'display', data: { 'image/png': 'aGVsbG8=' } },
+      { kind: 'error', traceback: ['x'.repeat(20000), 'KeyError: end'] },
+    ] }
+  } })
+  const { notebookId, cells: [{ id }] } = await model.view(session)
+  for (const source of ['1', '2', '3', '4', '5', 'offline', 'y'.repeat(20000)]) {
+    await model.command(session, { action: 'runCell', id, source })
+    await model.idle(session)
+  }
+  const { history } = model.runHistory(session, notebookId, id)
+  assert.equal(history.length, 5)
+  assert.equal(history[4].source, '3')
+  assert.equal(history[1].error, 'connection closed')
+  const [latest] = history
+  assert.equal(latest.source.length, 16384)
+  assert.ok(latest.sourceTruncated && latest.outputTruncated)
+  assert.equal(latest.outputs.length, 1)
+  assert.equal(latest.outputs[0].text.length, 16384)
+  assert.match(latest.outputs[0].text, /KeyError: end$/)
+  assert.doesNotMatch(JSON.stringify(history), /aGVsbG8=|dataUrl/)
+  const cleared = await model.command(session, { action: 'clearOutput', id })
+  assert.equal(cleared.cells[0].historyCount, 5)
+  await assert.rejects(model.command(session,
+    { ...reference(cleared, 'source'), action: 'restoreRun', runId: latest.runId }), /incomplete/)
+  model.dispose()
+})
+
+await check('agent history respects the per-page byte cap and emits sibling counts when older snapshots expire', async () => {
+  const session = 'history-eviction'
+  const model = connectedModel(fakeConnections([LOCAL]))
+  const { notebookId } = await model.view(session)
+  const evictions = {}
+  model.subscribe(session, event => {
+    if (event.historyCounts) Object.assign(evictions, event.historyCounts)
+  })
+  const block = '数'.repeat(16384)
+  const ids = []
+  for (let i = 0; i < 12; i++) {
+    const run = model.beginAgentRun(session, block)
+    ids.push(run.cellId)
+    const settled = run.finish({ status: 'ok', server: REMOTE.url, kernelId: 'other',
+      outputs: [{ kind: 'stream', name: 'stdout', text: block }] })
+    assert.equal(settled.history, undefined)
+  }
+  const failed = model.beginAgentRun(session, 'agent()')
+  failed.fail(new Error('agent failure'))
+  assert.equal(model.runHistory(session, notebookId, failed.cellId).history[0].error, 'agent failure')
+  const histories = ids.map(id => model.runHistory(session, notebookId, id).history)
+  assert.deepEqual(histories[0], [])
+  assert.equal(evictions[ids[0]], 0)
+  assert.equal(histories.at(-1)[0].server, REMOTE.url)
+  assert.equal(histories.at(-1)[0].kernelId, 'other')
+  assert.ok(Buffer.byteLength(JSON.stringify(histories)) <= 1024 * 1024)
+  model.dispose()
+})
+
+await check('history preserves readable oversized tables, never embeds image bytes and blocks restores during a run', async () => {
+  const session = 'history-rich'
+  let finish
+  const model = new Notebooks({ directory, execute: () => new Promise(resolve => { finish = resolve }) })
+  const { notebookId } = await model.view(session)
+  const payload = 'data:image/png;base64,aGVsbG8='
+  const run = model.beginAgentRun(session, 'img = "' + payload + '"')
+  const cell = run.finish({ status: 'ok', outputs: [
+    { kind: 'display', data: { 'text/html': '<table><tr><td>' + 'y'.repeat(17000) + ' final</td></tr></table>' } },
+    { kind: 'display', data: { 'text/markdown': '![figure](' + payload + ')' } },
+  ] })
+  const { id } = cell
+  const [record] = model.runHistory(session, notebookId, id).history
+  assert.equal(record.sourceTruncated, true)
+  assert.equal(record.outputTruncated, true)
+  assert.equal(record.outputs[0].type, 'text')
+  assert.match(record.outputs[0].text, /final$/)
+  assert.doesNotMatch(JSON.stringify(record), /aGVsbG8=|<td>/)
+  const waiting = await model.command(session, { action: 'runCell', id, source: 'new()' })
+  const action = { action: 'restoreRun', notebookId, id, runId: record.runId, ifRevision: waiting.cells.at(-1).rev }
+  await assert.rejects(model.command(session, action), /finish/)
+  finish({ status: 'ok', outputs: [] })
+  await model.idle(session)
+  const markdown = await model.command(session, { action: 'updateCell', id, kind: 'markdown' })
+  await assert.rejects(model.command(session, { ...action, ifRevision: markdown.cells.at(-1).rev }), /code cells/)
+  model.dispose()
+})
+
+await check('references validate the selected page, cell revision and part and survive automatic sync changes', async () => {
+  const activity = new NotebookActivity()
+  const model = new Notebooks({ directory, activity })
+  const session = 'selected-cells'
+  const initial = await model.view(session)
+  const { id } = initial.cells[0]
+  await assert.rejects(model.command(session, reference(initial, 'source')), /no saved source/)
+  const saved = await model.command(session, { action: 'updateCell', id, source: 'alpha = 1' })
+  await assert.rejects(model.command(session, reference(initial, 'source')), /Cell changed/)
+  await assert.rejects(model.command(session, reference(saved, 'output')), /no output/)
+  await assert.rejects(model.command(session, reference(saved, 'error')), /no error/)
+  await assert.rejects(model.command(session, reference(saved, 'bogus')), /Unknown reference/)
+  const selected = await model.command(session, { ...reference(saved, 'source'), source: 'client override' })
+  assert.equal(selected.pendingNotes, 1, 'a quote supersedes the automatic edit for the same cell')
+  assert.equal(selected.revision, saved.revision)
+  assert.equal(selected.notes[0].type, 'reference')
+  assert.equal(selected.notes[0].rev, saved.cells[0].rev)
+  await model.command(session, { action: 'updateCell', id, source: 'beta = 2' })
+  await model.command(session, { action: 'setSyncMode', mode: 'compact' })
+  const other = await model.command(session, { action: 'newNotebook', notebook: 'second' })
+  await assert.rejects(model.command(session, reference(saved, 'source')), /Notebook changed/)
+  const markdown = await model.command(session, { action: 'updateCell', id: other.cells[0].id, kind: 'markdown',
+    source: '# Report\n![plot](data:image/png;base64,YmluYXJ5)' })
+  await model.command(session, reference(markdown, 'source'))
+  await model.command(session, { action: 'setSyncMode', mode: 'off' })
+  const { notes, preview } = model.syncState(session, true)
+  assert.deepEqual(notes.map(note => note.page), ['main', 'second'])
+  assert.match(preview, /alpha = 1/)
+  assert.match(preview, /# Report/)
+  assert.doesNotMatch(preview, /beta = 2|client override|YmluYXJ5|Active notebook:/)
+  await model.command(session, { action: 'discardNote', uid: notes[0].uid })
+  assert.doesNotMatch(model.syncState(session, true).preview, /alpha = 1/)
+  await model.command(session, { action: 'reset' })
+  assert.equal(activity.pending(session), 0)
+})
+
+await check('an error reference uses the executed source and server after mid-run edits, rebinding and reload', async () => {
+  const session = 'quoted-error'
+  const activity = new NotebookActivity()
+  const connections = fakeConnections([LOCAL, REMOTE])
+  let resolve
+  const model = connectedModel(connections, { activity, execute: () => new Promise(done => { resolve = done }) })
+  const streamed = []
+  const unsubscribe = model.subscribe(session, event => streamed.push(event))
+  const id = (await model.view(session)).cells[0].id
+  const run = await model.command(session, { action: 'runCell', id, source: 'raise ValueError("first")' })
+  await assert.rejects(model.command(session, reference(run, 'error')), /finish/)
+  await model.command(session, { action: 'updateCell', id, source: 'print("second")' })
+  await model.command(session, { action: 'bindServer', server: REMOTE.url })
+  resolve({ status: 'error', executionCount: 12, kernelId: 'kernel-first', outputs: [
+    { kind: 'stream', name: 'stdout', text: 'other printed detail' },
+    { kind: 'error', ename: 'ValueError', traceback: ['x'.repeat(3000), 'ValueError: bad batch'] },
+  ] })
+  await model.idle(session)
+  unsubscribe()
+  const settled = await model.view(session)
+  const quote = reference(settled, 'error')
+  const result = await model.command(session, quote)
+  assert.ok(!result.notes.some(note => note.type === 'run-end'))
+  const selected = result.notes.find(note => note.type === 'reference')
+  assert.equal(selected.count, 12)
+  assert.equal(selected.part, 'error')
+  assert.doesNotMatch(JSON.stringify([settled, result, streamed, await model.exportDocument(session)]), /runContext/)
+  model.dispose()
+  const restored = connectedModel(connections, { activity: new NotebookActivity() })
+  await restored.command(session, quote)
+  const { preview } = restored.syncState(session, true)
+  assert.match(preview, /server=http:\/\/local\.test:9003/)
+  assert.match(preview, /kernel=kernel-first/)
+  assert.match(preview, /In\[12\]/)
+  assert.match(preview, /raise ValueError\("first"\)/)
+  assert.match(preview, /current source differs/)
+  assert.match(preview, /ValueError: bad batch/)
+  assert.doesNotMatch(preview, /other printed detail|print\("second"\)|secret/)
+  assert.ok(preview.length <= 6000)
+  const cleared = await restored.command(session, { action: 'clearOutput', id })
+  await assert.rejects(restored.command(session, reference(cleared, 'error')), /no error/)
+  assert.match(restored.syncState(session, true).preview, /ValueError: bad batch/, 'selection is frozen until removed')
+})
+
+await check('agent and imported results quote text and describe images without embedding their payload', async () => {
+  const session = 'quoted-output'
+  const model = connectedModel(fakeConnections([LOCAL]), { activity: new NotebookActivity() })
+  await model.command(session, { action: 'setSyncMode', mode: 'off' })
+  const agent = model.beginAgentRun(session, 'df.head()')
+  const result = agent.finish({ status: 'ok', server: REMOTE.url, outputs: [
+    { kind: 'result', data: { 'text/html': '<table><tr><td>score</td><td>42</td></tr></table>' } },
+    { kind: 'display', data: { 'image/png': 'cGF5bG9hZA==' } },
+    { kind: 'display', data: { 'text/markdown': 'Sample ![](data:image/png;base64,c2VjcmV0)' } },
+  ] })
+  await model.command(session, reference(await model.view(session), 'output', result))
+  assert.doesNotMatch(JSON.stringify(result), /runContext/)
+  const { preview } = model.syncState(session, true)
+  assert.match(preview, /server=http:\/\/remote\.test:9002/)
+  assert.match(preview, /score 42/)
+  assert.match(preview, /image\/png image/)
+  assert.match(preview, /Sample/)
+  assert.doesNotMatch(preview, /base64|cGF5bG9hZA|c2VjcmV0|<table>/)
+  await model.command(session, { action: 'discardNotes' })
+  const imported = await model.command(session, { action: 'importNotebook', document: { nbformat: 4, cells: [
+    { cell_type: 'code', source: 'possibly_unrelated()', outputs: [{ output_type: 'stream', name: 'stdout', text: 'loaded' }] },
+  ] } })
+  await model.command(session, reference(imported, 'output'))
+  const loaded = model.syncState(session, true).preview
+  assert.match(loaded, /original source and execution environment are unknown/)
+  assert.match(loaded, /loaded/)
+  assert.doesNotMatch(loaded, /possibly_unrelated|local\.test/)
+})
+
+await check('an execution failure does not inherit a previous count or replace a selected result', async () => {
+  const session = 'quoted-failure'
+  const model = connectedModel(fakeConnections([LOCAL]), {
+    activity: new NotebookActivity(),
+    execute: async (_, code) => {
+      if (code === 'next()') throw new Error('Server unavailable')
+      return { status: 'ok', executionCount: 3, outputs: [{ kind: 'stream', name: 'stdout', text: 'first result' }] }
+    },
+  })
+  const { id } = (await model.view(session)).cells[0]
+  await model.command(session, { action: 'runCell', id, source: 'first()' })
+  await model.idle(session)
+  await model.command(session, reference(await model.view(session), 'output'))
+  await model.command(session, { action: 'runCell', id, source: 'next()' })
+  await model.idle(session)
+  await model.command(session, reference(await model.view(session), 'error'))
+  const { notes, preview } = model.syncState(session, true)
+  assert.deepEqual(notes.map(n => [n.part, n.count]), [['output', 3], ['error', null]])
+  assert.match(preview, /first result/)
+  assert.match(preview, /Server unavailable/)
+  assert.equal(preview.split('In[3]').length, 2)
+})
+
+await check('shared kernel selection guards the page, server and running desk, and leaves documents intact', async () => {
+  const session = 'shared-selection'
+  const recorder = noteRecorder()
+  let kernel, entered, resume
+  const model = connectedModel(fakeConnections([LOCAL, REMOTE]), {
+    activity: recorder.activity, kernelInfo: async () => kernel,
+  })
+  const calls = []
+  model.setKernelAction(async (action, owner, options) => {
+    assert.equal(owner, session)
+    assert.equal(options.server, LOCAL.url)
+    calls.push(action)
+    if (entered) await new Promise(resolve => { resume = resolve; entered() })
+    options.guard()
+    kernel = action === 'attachKernel' ? { id: options.kernelId, name: 'python3', shared: true, path: options.path } : undefined
+  })
+  try {
+    const main = await model.view(session)
+    const local = await model.command(session, { action: 'newNotebook', notebook: 'local' })
+    await model.command(session, { action: 'closeNotebook', notebook: 'local', notebookId: local.notebookId })
+    await model.command(session, { action: 'newNotebook', notebook: 'remote', server: REMOTE.url })
+    const request = { action: 'attachKernel', notebookId: main.notebookId, server: main.server, kernelId: 'shared', path: 'lab.ipynb' }
+    await assert.rejects(model.command(session, request), /changed/)
+    const view = await model.command(session, { action: 'switchNotebook', notebook: 'main' })
+    assert.deepEqual(view.kernelPages, ['main', 'local'])
+    await assert.rejects(model.command(session, { ...request, server: REMOTE.url }), /changed/)
+    await assert.rejects(model.command(session, { ...request, path: '' }), /Select a notebook/)
+    const run = model.beginAgentRun(session, 'x = 1')
+    await assert.rejects(model.command(session, request), /Wait for execution/)
+    run.finish({ status: 'ok', outputs: [], executionCount: 1 })
+    assert.deepEqual(calls, [])
+    const ready = new Promise(resolve => { entered = resolve })
+    const attaching = model.command(session, request)
+    await ready
+    await model.command(session, { action: 'switchNotebook', notebook: 'remote' })
+    resume()
+    await assert.rejects(attaching, /changed/)
+    assert.equal(kernel, undefined)
+    entered = undefined
+    const before = await model.command(session, { action: 'switchNotebook', notebook: 'main' })
+    const events = []
+    model.subscribe(session, event => events.push(event.type))
+    const attached = await model.command(session, request)
+    assert.equal(attached.kernel.shared, true)
+    assert.equal(attached.kernel.path, 'lab.ipynb')
+    assert.deepEqual(attached.cells, before.cells)
+    const detached = await model.command(session, { ...request, action: 'detachKernel' })
+    assert.equal(detached.kernel, undefined)
+    assert.deepEqual(detached.cells, before.cells)
+    assert.deepEqual(events, ['notebook', 'notebook'])
+    assert.deepEqual(recorder.notes.slice(-2).map(item => item.event.action), ['attachKernel', 'detachKernel'])
+  } finally {
+    model.dispose()
+  }
+})
+
+await check('a shared JupyterLab path cannot be overwritten by pending, new or explicit DSH saves', async () => {
+  const session = 'shared-file'
+  const connections = fakeConnections([LOCAL])
+  const writes = []
+  let resolveSave, sharedPath
+  const model = connectedModel(connections, {
+    projects: {
+      resolve: () => 'p',
+      save: async (_, root, name) => {
+        writes.push(name)
+        if (writes.length === 1) await new Promise(resolve => { resolveSave = resolve })
+        return { version: 'v' + writes.length }
+      },
+    },
+    isSharedPath: (owner, server, path) => owner === session && server === LOCAL.url && path === sharedPath,
+  })
+  model.setKernelAction(async (action, _, { path }) => { sharedPath = path })
+  try {
+    const first = await model.view(session)
+    const target = { notebookId: first.notebookId, server: first.server, root: 'p' }
+    const attach = { ...target, action: 'attachKernel', kernelId: 'k', path: 'p/notebooks/main.ipynb' }
+    const save = () => model.command(session, { ...target, action: 'saveRemote' })
+    const saving = save()
+    await assert.rejects(model.command(session, attach), /pending save/)
+    resolveSave()
+    assert.equal((await saving).remote.status, 'saved')
+    const edit = () => model.command(session, { action: 'updateCell', id: first.cells[0].id, source: 'stay local' })
+    assert.equal((await edit()).remote.status, 'pending')
+    const attached = await model.command(session, attach)
+    assert.equal(attached.remote.status, 'conflict')
+    await assert.rejects(save(), /Save a copy/)
+    assert.equal((await edit()).remote.status, 'conflict')
+    const copy = await model.command(session, { ...target, action: 'saveRemote', copy: true })
+    assert.equal(copy.remote.status, 'saved')
+    assert.notEqual(copy.remote.path, attach.path)
+    sharedPath = 'p/notebooks/other.ipynb'
+    const other = await model.command(session, { action: 'newNotebook', notebook: 'other' })
+    const blocked = await model.command(session, { ...target, notebookId: other.notebookId, action: 'saveRemote' })
+    assert.equal(blocked.remote.status, 'conflict')
+    assert.equal(writes.length, 2)
+  } finally {
+    model.dispose()
+  }
+})
+
 await check('remote project selection survives reload, rejects stale actions and protects the original page', async () => {
   const session = 'remote-pages'
   const connections = fakeConnections([LOCAL, REMOTE])
@@ -1802,7 +2339,9 @@ await check('task inventory stays on the selected server and commands reject sta
   const runtime = {
     servers: () => connections.servers().servers,
     client: () => ({ listKernels: async () => [{ id: 'k', name: 'python3', execution_state: 'idle' }],
-      kernelspecs: async () => ['python3'], json: async () => [{ kernel: { id: 'k' }, path: 'lab.ipynb' }] }),
+      kernelspecs: async () => ['python3'], json: async () => [
+        { kernel: { id: 'k' }, path: 'lab.ipynb' }, { type: 'console', kernel: { id: 'k' }, path: 'console.ipynb' },
+      ] }),
     taskBindings: () => new Map(),
   }
   const tasks = new JupyterTasks(runtime, model)
@@ -1812,7 +2351,8 @@ await check('task inventory stays on the selected server and commands reject sta
   assert.equal(rows.length, 1)
   assert.equal(rows[0].active, false)
   assert.equal(rows[0].count, 1)
-  assert.deepEqual(data.kernels[0].paths, ['lab.ipynb'])
+  assert.deepEqual(data.kernels[0].paths, ['lab.ipynb', 'console.ipynb'])
+  assert.deepEqual(data.kernels[0].notebookPaths, ['lab.ipynb'])
   const params = new URLSearchParams({ server, session, notebookId: rows[0].notebookId })
   const preview = await tasks.preview(params)
   assert.equal(preview.live, false)
@@ -1862,6 +2402,96 @@ await check('manager route lists and updates connections without a session or a 
     assert.ok((await request({ action: 'forgetServer', server: LOCAL.url, confirm: true })).ok)
     assert.deepEqual(await request(), { servers: [] })
   } finally { model.dispose() }
+})
+
+await check('discovery checks only live local records and resolves the chosen token on explicit add', async () => {
+  const savedDir = process.env.JUPYTER_RUNTIME_DIR
+  const dir = mkdtempSync(path.join(directory, 'runtime-'))
+  const record = path.join(dir, `jpserver-${process.pid}.json`)
+  const legacy = path.join(dir, `nbserver-${process.pid}.json`)
+  const registry = fakeConnections()
+  const model = connectedModel(registry)
+  const tasks = new JupyterTasks({
+    servers: () => registry.servers().servers,
+    connectServer: registry.connectServer,
+  }, model)
+  const routes = []
+  registerNotebookRoutes({ inject: (_, fn) => fn(childContext({ fetch: { register: def => routes.push(def) } })) },
+    { notebooks: model, tasks })
+  const route = routes.find(item => item.path === TASK_ROUTE)
+  const request = async (query, body) => {
+    const options = body && { method: 'POST', body: JSON.stringify(body) }
+    const response = await route.fetch(new Request('http://localhost' + TASK_ROUTE + query, options))
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    return response.json()
+  }
+  const calls = []
+  const peer = createServer((req, res) => {
+    calls.push([req.url, req.headers.authorization, req.headers.cookie])
+    res.end(req.url === '/wrong/api' ? '<html>' : '{"version":"2.0.0"}')
+  })
+  await new Promise(resolve => peer.listen(0, '127.0.0.1', resolve))
+  process.env.JUPYTER_RUNTIME_DIR = dir
+  try {
+    const port = peer.address().port
+    const url = 'http://127.0.0.1:' + port + '/prefix'
+    const info = { pid: process.pid, hostname: '0.0.0.0', port, secure: false, base_url: '/prefix/',
+      url: 'http://machine.invalid/?token=private', token: 'private', root_dir: '/private/home' }
+    const discover = async () => (await request('?discover=1')).candidates
+    writeFileSync(record, '{')
+    writeFileSync(legacy, JSON.stringify({ ...info, hostname: 'remote.example' }))
+    const dead = path.join(dir, 'jpserver-2147483647.json')
+    writeFileSync(dead, JSON.stringify({ ...info, pid: 2147483647 }))
+    assert.deepEqual(await discover(), [])
+    assert.deepEqual(calls, [])
+    assert.ok(readdirSync(dir).includes(path.basename(dead)), 'stale files belong to Jupyter')
+
+    writeFileSync(record, JSON.stringify(info))
+    writeFileSync(legacy, JSON.stringify({ ...info, base_url: '/wrong/' }))
+    assert.deepEqual(await request('?connections=1'), { servers: [] })
+    assert.deepEqual(calls, [])
+    const candidates = await discover()
+    const [{ id }] = candidates
+    assert.deepEqual(candidates, [{ id, port, url, authMode: 'token', added: false }])
+    assert.doesNotMatch(JSON.stringify(candidates), /private|machine|root_dir/)
+    assert.deepEqual(calls.sort(), [['/prefix/api', undefined, undefined], ['/wrong/api', undefined, undefined]])
+    assert.deepEqual(registry.probes, [])
+
+    const add = { action: 'connectServer', url, name: 'Analysis', localId: id, useLocalToken: true }
+    assert.ok((await request('', { ...add, url: 'https://remote.example' })).error)
+    assert.ok((await request('', { ...add, localId: 'forged' })).error)
+    writeFileSync(legacy, JSON.stringify({ ...info, token: 'stale' }))
+    const later = new Date(Date.now() + 10000)
+    utimesSync(legacy, later, later)
+    assert.ok((await request('', add)).error, 'a replacement on the same port requires a fresh choice')
+    utimesSync(legacy, 1, 1)
+    assert.deepEqual(await discover(), candidates, 'only the most recent matching record is offered')
+    assert.deepEqual(registry.probes, [])
+    registry.state.failProbe = true
+    const failure = await request('', add)
+    assert.ok(failure.error)
+    assert.doesNotMatch(JSON.stringify(failure), /private/)
+    assert.deepEqual(tasks.connections(), { servers: [] })
+    registry.state.failProbe = false
+    assert.deepEqual(await request('', add), { ok: true, server: url })
+    assert.deepEqual(registry.probes, [{ url, token: 'private', name: 'Analysis' }])
+    assert.equal((await discover())[0].added, true)
+    assert.ok((await request('', add)).error)
+    assert.equal(registry.probes.length, 1)
+
+    rmSync(record)
+    writeFileSync(legacy, JSON.stringify({ ...info, token: '', hostname: 'localhost', base_url: '/other/' }))
+    assert.ok((await request('', add)).error)
+    const [other] = await discover()
+    assert.equal(other.authMode, 'password')
+    await registry.connectServer({ url: other.url.replace('127.0.0.1', 'localhost'), password: 'private' })
+    assert.equal((await discover())[0].added, true, 'a saved localhost spelling is marked as added')
+  } finally {
+    if (savedDir === undefined) delete process.env.JUPYTER_RUNTIME_DIR
+    else process.env.JUPYTER_RUNTIME_DIR = savedDir
+    model.dispose()
+    await new Promise(resolve => peer.close(resolve))
+  }
 })
 
 await check('task preview route pages through live output without contacting the kernel or changing cells', async () => {
@@ -1924,6 +2554,98 @@ const post = async (body) => await route.fetch(new Request(`http://127.0.0.1:193
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
 }))
+
+await check('variable and table probes reject invalid identifiers, oversized requests and malformed replies', () => {
+  for (const options of [{ name: 'df.head()' }, { name: 'df\n' }, { from: 0 }, { count: 51 }, { columnCount: 17 },
+    { columnFrom: -1 }, { sortColumn: 0 }, { direction: 'up' }, { filterColumn: 1.2 }, { search: '界'.repeat(129) }]) {
+    assert.throws(() => tableQuery({ name: 'df', ...options }))
+  }
+  assert.throws(() => variableQuery({ search: [1] }))
+  const reply = data => "'" + Buffer.from(JSON.stringify(data)).toString('hex') + "'"
+  const variable = { name: 'x', type: 'DataFrame' }
+  for (const patch of [{ name: 1 }, { type: null }, { columns: [], dtypes: ['int'] }, { preview: [[{}]] },
+    { dtype: [] }, { shape: [1, -2] }, { preview: 'hidden' }]) {
+    const answer = reply({ variables: [{ ...variable, ...patch }], total: 1 })
+    assert.throws(() => readVariables(answer, 12000), /No valid variable data/)
+  }
+  const good = { shape: [9, 1], total: 2, from: 1, columnFrom: 1, columns: ['x'], dtypes: ['int64'],
+    rows: [['2'], [null]], index: ['A', 'B'] }
+  assert.deepEqual(readTable(reply(good), 2048), { status: 'ok', table: good })
+  for (const patch of [{ columns: [] }, { dtypes: [{}] }, { index: [0, 1] }, { rows: [['X'], [{}]] },
+    { total: 0 }, { nextFrom: 1 }, { shape: [null, 0] }, { rows: [[]] }]) {
+    assert.throws(() => readTable(reply({ ...good, ...patch }), 2048))
+  }
+  assert.throws(() => readTable(reply(good), 40))
+  assert.throws(() => readTable('malformed private result', 2048), error => !error.message.includes('private result'))
+})
+
+await check('inspection stays outside the cell and note paths and rejects stale pages and stale kernel results', async () => {
+  const sessionId = 'route-inspector'
+  const { activity, notes } = noteRecorder()
+  const model = connectedModel(fakeConnections([LOCAL, REMOTE]), { activity })
+  const { notebookId, server, kernel, revision } = await model.view(sessionId)
+  const routes = []
+  const calls = []
+  const inspectVariables = async (session, options) => {
+    assert.equal(session, sessionId)
+    calls.push(options)
+    assert.equal(options.isCurrent(), true)
+    if (options.search === 'switch') {
+      await model.command(session, { action: 'newNotebook', notebook: 'other' })
+      assert.equal(options.isCurrent(), false)
+    }
+    return { status: 'ok', variables: [{ name: 'sensitive', type: 'list' }], total: 1, kernelId: kernel.id, server }
+  }
+  registerNotebookRoutes({ inject: (_, fn) => fn(childContext({ fetch: { register: def => routes.push(def) } })) },
+    { notebooks: model, inspectVariables })
+  const endpoint = routes.find(entry => entry.path === NOTEBOOK_ROUTE)
+  const request = async patch => {
+    const result = await endpoint.fetch(new Request('http://localhost' + NOTEBOOK_ROUTE, {
+      method: 'POST', body: JSON.stringify({ sessionId, notebookId, server, kernelId: kernel.id,
+        action: 'inspectVariables', mode: 'list', ...patch }),
+    }))
+    assert.equal(result.headers.get('cache-control'), 'no-store')
+    return result.json()
+  }
+  try {
+    for (const patch of [{ notebookId: 'other' }, { server: REMOTE.url }, { kernelId: '' }]) {
+      assert.deepEqual(await request(patch), { status: 'changed' })
+    }
+    assert.ok((await request({ mode: 'execute' })).error)
+    assert.equal(calls.length, 0)
+    const data = await request({ mode: 'table', name: 'df', from: 2, count: 3, search: 'a.b', signal: {}, source: 'pass' })
+    assert.equal(data.variables[0].name, 'sensitive')
+    assert.equal(data.cells, undefined)
+    assert.equal(calls[0].signal, undefined)
+    assert.equal(calls[0].source, undefined)
+    assert.equal(calls[0].expectedKernelId, kernel.id)
+    assert.equal(calls[0].search, 'a.b')
+    assert.equal((await model.view(sessionId)).revision, revision)
+    assert.deepEqual(notes, [])
+    assert.deepEqual(await request({ kernelId: 'outdated' }), { status: 'changed' })
+    assert.deepEqual(await request({ search: 'switch' }), { status: 'changed' })
+  } finally { model.dispose() }
+})
+
+await check('history GET validates the active notebook and returns only the requested cell without a kernel lookup', async () => {
+  const sessionId = 'route-history'
+  const { notebookId, cells: [{ id }] } = await (await get('sessionId=' + sessionId)).json()
+  await post({ sessionId, action: 'runCell', id, source: 'via_route()' })
+  await notebooks.idle(sessionId)
+  const reads = fake.kernelQueries.length
+  const params = new URLSearchParams({ sessionId, notebookId, id, history: '1', fresh: '1' })
+  const answer = await get(params)
+  assert.equal(answer.headers.get('cache-control'), 'no-store')
+  const body = await answer.json()
+  assert.deepEqual(Object.keys(body).sort(), ['history', 'id', 'notebookId', 'rev'])
+  assert.equal(body.history[0].source, 'via_route()')
+  assert.equal(fake.kernelQueries.length, reads)
+  params.set('id', 'missing')
+  assert.match((await (await get(params)).json()).error, /not in this notebook/)
+  params.set('id', id)
+  await post({ sessionId, action: 'newNotebook', notebook: 'other' })
+  assert.match((await (await get(params)).json()).error, /Notebook changed/)
+})
 
 await check('GET returns the view with connection info and no-store caching', async () => {
   const response = await get(`sessionId=${SESSION}`)
@@ -1991,6 +2713,14 @@ await check('preview and fresh polls return only the requested context and kerne
   assert.equal(short.notes[0].uid, result.notes[0].uid)
   assert.equal(short.preview, undefined)
   assert.equal(short.cells, undefined)
+  const quoted = await endpoint.fetch(new Request('http://localhost' + NOTEBOOK_ROUTE, {
+    method: 'POST', body: JSON.stringify({ sessionId: 'preview', ...reference(view, 'source') }),
+  }))
+  const quote = await quoted.json()
+  assert.equal(quote.notes[0].type, 'reference')
+  assert.equal(quote.revision, view.revision)
+  assert.equal((await read('since=' + view.revision)).notes[0].uid, quote.notes[0].uid)
+  assert.match((await read('preview=1')).preview, /Saved source/)
 })
 
 await check('the route carries connection commands and never echoes a secret', async () => {

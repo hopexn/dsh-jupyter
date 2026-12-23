@@ -22,6 +22,15 @@
 
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
+| 表格分页、排序、筛选与传输限制 | §2.1 §4.2 §4.6 | `lib/table.js`：`tableQuery` `readTable` `TABLE` `MAX_SCAN` `MAX_ROWS` `MAX_COLUMNS` `MAX_TABLE_CHARS`；`lib/client.js`：`DataGrid` `gridTSV` | `test/client.mjs` `test/e2e.mjs` |
+| 图形化变量浏览器、DataFrame 表格 | §2.1 §4.2 §4.6 | `lib/client.js`：`VariableBrowser` `DataGrid` `Notebook` `inspectionMessage` `InspectionPane` `VariableDetail` `showInspector` `openTable`；`lib/routes.js`：`registerNotebookRoutes`；`lib/index.js`：`apply` 注入 `inspectVariables`；`lib/runtime.js`：`JupyterRuntime.variables`；`lib/variables.js`：`variableQuery` `readVariables` `INSPECT` `COMMON` `requireVariableName` `requireSearch` `probeExpression` `readProbe` | `test/client.mjs` `test/notebook.mjs` `test/e2e.mjs` |
+| 当前页 Python 单元格依赖与受影响的下游 | §4.6 | `lib/client.js`：`analyzeDependencies` `dependencyStatements` `pythonNames` `DEPENDENCY_LIMITS` `DependencyPanel` `selectDependency` `Cell` `Notebook` | `test/client.mjs` |
+| 区分排队和执行、显示耗时及实际结果来源 | §2.2 §4.6 | `lib/kernel.js`：`KernelConnection.execute` `#runOne` `onPhase`；`lib/runtime.js`：`JupyterRuntime.execute`；`lib/index.js`：`executeTool`；`lib/notebook.js`：`beginAgentRun` `#beginCodeRun` `#settle` `cellView` `prepareRun` `clearRun` `runningIndex` `#phaseInto`；`lib/client.js`：`Cell` `RunClock` `phaseLabel` `outcomeLabel` `runInfo` `runTime` `TaskPreview` `TaskManager` | `test/transport.mjs` `test/notebook.mjs` `test/e2e.mjs` `test/client.mjs` |
+| 单元格运行历史、历史引用与恢复源码 | §2.3 §3.2 §4.1 §4.2 §4.6 | `lib/notebook.js`：`runContext` `#settle` `#referenceCell` `Notebooks.command` `runHistory` `#rememberRun` `#selectedCell`；`lib/history.js`：`snapshot` `rememberRun` `historyBytes` `historyRun` `MAX_RUNS` `MAX_RUN_CHARS` `MAX_RUN_OUTPUTS` `MAX_HISTORY_BYTES`；`lib/activity.js`：`referenceNote` `withoutImages`；`lib/routes.js`：`registerNotebookRoutes`；`lib/client.js`：`Cell` `Notebook` `RunHistory` `toggleHistory` `historyCommand` `runDate` `mergeView` `applyEvent` | `test/notebook.mjs` `test/activity.mjs` `test/client.mjs` |
+| 输出图放大、固定、对比 | §4.5 §4.6 | `lib/client.js`：`Output` `Cell` `Notebook` `ChartWorkspace` `readCharts` `useCharts` `chartPin` `CHART_PREFIX` `MAX_CHARTS` `CHART_ASSET`；`lib/assets.js`：`assetUrl` | `test/client.mjs` |
+| Agent 按需查看 Python 变量和对象 | §2.1 | `lib/index.js`：`notebookTool`；`lib/variables.js`：`variableQuery` `readVariables` `INSPECT` `MAX_CHARS` `MAX_COUNT`；`JupyterRuntime.variables`；`KernelConnection.busy` `#pending` `execute` | `test/register.mjs` `test/e2e.mjs` `test/transport.mjs` |
+| 按 JupyterLab 文件选择已有内核、保留原工作目录 | §3.1 §4.1 §4.6 | `lib/client.js`：`kernelSelector` `loadKernels` `confirmKernel`；`Notebooks.command` `kernelChanged`；`lib/runtime.js`：`notebookPaths` `sharedKernel` `#changeBinding` `#changing` `isSharedPath` `ensureKernel`；`JupyterTasks.list`；`lib/index.js` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
+| 主动引用单元格、输出与错误 | §2.3 §4.6 | `lib/client.js`：`Cell` `onReference` `REF_LABEL` `noteLabel`；`lib/notebook.js`：`#referenceCell` `runContext` `cellView`；`lib/activity.js`：`NotebookActivity.record` `forget` `referenceSource` `referenceNote` | `test/notebook.mjs` `test/activity.mjs` `test/client.mjs` |
 | 面板内展开的选择列表（Notebook、服务器、认证、同步和内核类型） | §4.6 | `lib/client.js`：`useInlinePicker`、`pickerKeys` | `test/client.mjs` |
 | Agent 远程 Shell | [终端设计](terminal.md) | `lib/index.js`: `terminalTool`；`lib/terminal.js`: `TerminalSessions.agent`；`lib/agent-terminal.js`: `AgentTerminal`、`quoteCommand`、`limit` | `test/register.mjs` `test/terminal.mjs` |
 | 远程终端、交互和连接释放 | [终端设计](terminal.md) §5.2 | `lib/terminal.js`: `TerminalSessions`、`TERMINAL_ROUTE`；`lib/client.js`: `TerminalPane`；`lib/terminal-ui.mjs`: `openTerminal` `closeTab` `frames`；`JupyterServerClient.wsTarget`、`KernelSocket` | `test/client.mjs` `test/terminal.mjs` |
@@ -33,6 +42,7 @@
 | agent 执行如何出现在面板里 | §2.4 | `lib/notebook.js`: `beginAgentRun` `#settle` | `test/notebook.mjs` |
 | 模型改写单元格后的 diff | §3.2 §4.6 | `lib/notebook.js`: `previousSource` `revertCell`；`lib/client.js`: `diffRows` | `test/notebook.mjs` `test/client.mjs` |
 | 连接地址、token/密码、URL 归一化 | §5.2 | `lib/index.js`: `Config`；`lib/connections.js`: `SERVER_DEFAULTS` `SERVER_STRINGS` `NUMERIC_SETTINGS` `selectSettings` `normalizeServerSettings`；`lib/server.js`: `normalizeJupyterUrl` `JupyterServerClient` | `test/e2e.mjs` `test/register.mjs` |
+| 发现本机 Jupyter 服务、预填后确认添加 | §4.2 §4.6 §5.2 | `lib/discovery.js`：`runtimeDirectories` `readRecord` `records` `isRunning` `discoverLocalServers` `resolveLocalServer` `localServerAdded` `MAX_RECORD_BYTES` `DISCOVERY_TIMEOUT_MS`；`lib/tasks.js`：`JupyterTasks.discover` `command`；`lib/routes.js`：`TASK_ROUTE`；`lib/client.js`：`ServerEditor` `chooseLocal` `hasLocalToken` `connectionForm` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 多台服务器并存、管理页增删改、面板绑定连接 | §3.1 §4.1 §4.6 §5.2 | `lib/connections.js`: `ServerRegistry` `ServerLink` `serverKey`；`lib/runtime.js`: `addServer` `removeServer` `servers` `setDefaultServer`；`lib/notebook.js`: `connectServer` `forgetServer` `bindServer` `activeServer`；`lib/routes.js`：`TASK_ROUTE`；`lib/tasks.js`：`JupyterTasks.connections` `command`；`lib/notebook.js`：`serversChanged`；`lib/client.js`：`connectionForm` `AUTH_MODES` `postTask` `ServerEditor` `TaskManager` | `test/e2e.mjs` `test/notebook.mjs` `test/client.mjs` |
 | 并发启动和重连 | §3.1 | `lib/runtime.js`: `#opening` `#openKernel` `ensureKernel` | `test/e2e.mjs` |
 | 验证后再保存连接 | §5.2 | `lib/connections.js`: `ServerRegistry.preview`；`lib/runtime.js`: `connectServer` `#probeLink` | `test/e2e.mjs` `test/register.mjs` |
@@ -48,7 +58,7 @@
 | 一个会话里的多本笔记本 | §3.2 §4.1 | `lib/notebook.js`: `#desk` `newNotebook` `switchNotebook`；`lib/client.js`: `dshj-picker` `useInlinePicker` `draftsFor` | `test/notebook.mjs` `test/client.mjs` `test/activity.mjs` |
 | 手动执行、同步模式、预览与移除 | §2.3 §4.1 | `lib/activity.js`: `NotebookActivity.message` `remove` `MAX_OUTLINE` `MAX_ERROR`；`lib/notebook.js`: `syncState` `contextPage` `setSyncMode` `discardNote` `sourceHash`；`lib/routes.js`: `preview` `fresh` `Notebooks.freshKernel`；`lib/client.js`: `noteLabel` `syncMode` | `test/activity.mjs` `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 草稿批量提交、未执行标记 | §2.2 §4.6 | `lib/client.js`: `onRunAll`；`lib/notebook.js`: `runAll` `unexecuted` `executedHash` | `test/notebook.mjs` `test/client.mjs` |
-| 面板改动如何告知模型 | §2.3 | `lib/activity.js`: `NotebookActivity` `messageForNotes` `registerContextInjection` | `test/activity.mjs` |
+| 面板改动如何告知模型 | §2.3 | `lib/activity.js`: `NotebookActivity` `messageForNotes` `registerContextInjection` `referenceSource` `withoutImages` | `test/activity.mjs` |
 | 面板新增路由 / 改协议 | §4.2 | `lib/routes.js`: `registerNotebookRoutes` `openEventStream` | `test/notebook.mjs` |
 | MIME 优先级、输出预算 | §4.3 | `lib/notebook.js`: `OutputRenderer.#bundle` `renderableOutputs` | `test/notebook.mjs` |
 | 代码高亮、Markdown 解析 | §4.4 | `lib/client.js`: `tokenize` `LANGUAGES` `languageFor` `Markdown` | `test/client.mjs` |
@@ -141,13 +151,25 @@ index.executeTool
   base64 与 UTF-8 分开写。
 - **每次执行都留一个单元格。** `notebooks.beginAgentRun` 在发代码前插入 `origin: 'agent'` 的格子，
   `onOutput` 把 iopub 直接推进面板（与用户点 Run 同一套补丁），结束时 `#settle` 用权威输出重算。
-  没有 agent 会话的调用（`sessionKey` 落到 `shared`）不写面板。格子只记「模型跑了什么」，不记
-  `server` 字段：哪台服务器由工具返回值和面板那一页的绑定说明；显式 `server` 与页面绑定的服务器
-  不同时，格子仍记在当前页（它记录的是这段分析，不是内核清单）。
+  没有 agent 会话的调用（`sessionKey` 落到 `shared`）不写面板。显式 `server` 与当前页绑定不同时，
+  格子仍留在发起时的页面，结果来源取执行返回的 `server` 和 `kernelId`。
 - **`jupyter_notebook` 是另一半。** 它读的是**面板的模型**，不是内核历史：`snapshot` 给出格号、
   id、`rev`、源码与输出摘要；`add/update/delete` 走 `command(..., { note: false })`，`run` 走
   `runCellNow`（同一个 `#beginCodeRun`，等结果而不是立即返回）。模型自己的动作**不产生用户 note**，
   否则下一轮它会读到自己刚做的事被描述成用户的编辑。
+
+**按需检查变量。** `jupyter_notebook` 的 `variables` 操作取当前页服务器，只查询已有空闲 Python 内核。
+`JupyterRuntime.variables` 先检查本地操作和服务端状态，再通过 `ensureKernel({existingOnly:true})` 复用或恢复连接。状态为 `busy`、`not_started`、`unsupported` 时不执行探查。不会创建内核、进入项目目录、插入面板格子或消耗 In 计数。
+
+- `KernelConnection.execute({probe})` 仍走 `#queue`。探查不排在执行任务之后。以空代码、`silent:true`、`store_history:false` 和 `user_expressions.dsh` 发送固定检查脚本，只读取 shell 回复中的结果。5 秒执行超时或取消直接结束等待，不向内核发中断。
+- `variableQuery` 把参数作为 JSON 数据传入。列表从 1 开始，每页默认 40、最多 100 条；指定 `name` 只查该标识符。默认列类型和形状，指定 DataFrame 带前 8 列名称与类型。仅 `preview:true` 提供受限样本，最多 5 行 × 8 列。未知类型不调用自定义 `repr`。仅识别已加载的数据包。
+- `readVariables` 校验十六进制 JSON 回复，数据预算取 12000 与该连接的 `maxOutputChars` 较小值。用 `nextFrom` 翻页，超预算标记 `truncated`。
+
+**面板变量与表格。** `inspectVariables` 复用上述内核检查和队列。`probeExpression` 把固定的 `COMMON` 和 `INSPECT` 或 `TABLE` 放在隔离的名字空间中执行。查询参数只作为 JSON 数据传入。`readProbe` 先限制十六进制长度，再解码 JSON，分别由 `readVariables`、`readTable` 校验。
+
+- `list` 按名称或类型做字面搜索，最多 128 个字符，忽略大小写。跳过私有名、模块和常见 IPython 内置项。`detail` 必须提供单个标识符，显式请求样本。检查已有变量不会导入 pandas 或 NumPy。
+- `table` 只接受 pandas DataFrame。行列位置均从 1 开始，默认 20 行 × 8 列，上限 `MAX_ROWS = 50` 行 × `MAX_COLUMNS = 16` 列。按列位置筛选、稳定排序行号，缺失值排在最后，保留重复列名和原索引。无指定筛选列时在本次列窗口内搜索。每次重新读取变量，远端修改后两次翻页之间可能有差异。
+- 排序和筛选按行数乘参与列数合计估算，超过 `MAX_SCAN = 100000` 个值或扫描文本超过 8 × 1024² 字符返回 `too_large`。无排序和筛选时只取请求的窗口。长文本截取前 96 个字符，JSON 预算取 `MAX_TABLE_CHARS = 65536` 和 `maxOutputChars` 中的较小值，必要时减少行数，装不下一行则返回 `limit`。超时停止等待，内核可能仍在执行检查。
 
 ### 2.2 面板侧：`Run`
 
@@ -173,6 +195,14 @@ client onRun ─ POST {action:'runCell', id, source}
 - **串行化在 `KernelConnection.#queue`。** iopub 消息里没有 request id，同一内核并发执行会串台；
   面板和工具共用这个队列，谁的先到谁先跑。`#active` 只保存当前执行，按 `parent_header.msg_id`
   排除其他请求的消息。完成、中断、发送失败和断线都经 `settle` 清理定时器和取消监听器。
+
+**执行阶段与耗时。** 面板、工具和全部运行保留 `status: running` 锁。`prepareRun` 用 `clearRun`
+清理上次输出与计时，记录提交时间 `startedAt` 和阶段 `preparing`。同格执行期间拒绝重复提交、
+转为 Markdown 和清空输出。其他格可单独提交。当前页有任务时禁止全量启动和全量清空。
+
+- `KernelConnection.execute` 入队时若前面有请求，回调 `onPhase('queued', at)`。成功发出内核请求时回调 `onPhase('executing', at)`。探查变量不发阶段回调。
+- `#phaseInto` 更新 `phase`、`rev` 和页版本，发带 `notebookId` 的 `cell` 事件。`waitMs` 从提交计到实际发送时间 `executingAt`，含启动、准备项目和排队。`durationMs` 从发送开始计时。若内核拒绝请求后重试，等待计到重发，运行耗时只记最后一次。
+- `runningIndex` 在任务管理和预览中优先定位执行中的格子，其次是排队，再次是准备中。镜像不保留进行中的阶段或计时。外部客户端也可能向同一内核提交任务，此处仅能观察本连接上的队列。
 
 ### 2.3 第三条链路：面板 → 模型（上下文注入）
 
@@ -201,7 +231,9 @@ client onRun ─ POST {action:'runCell', id, source}
 - **交付与预览。** `NotebookActivity.message` 共用一条生成路径，仅 pre-step 消费。`GET ?preview=1` 返回正文，普通视图仅带摘要及 uid。`settled` 事件触发 `since` + `fresh=1` 刷新内核与待发摘要，数量相同也比较内容。后台页的完成事件不能推进当前页 revision。
 - **执行依据。** 以启动时的页、服务器、格号和源码为准，完成后取 `#settle` 归一化的 `cell.outputs`。替换记录时移到末尾，运行开始消除之前的编辑，运行期间的修改单独保留。移除正在运行的记录会标记 ticket，切模式递增 syncEpoch，旧结果不能回填。
 - **预算。** 最多 8 条，正文上限 6000 字符，源码与差异 900、普通输出末尾 800、异常末尾 1800。保留最新事件，优先淘汰较早的非执行记录和成功记录。首次交付、换页或版本回退时仅用剩余预算附上格子状态（最多 800 字符），不摘录其他源码。
-- **模式。** 会话镜像存 `syncMode`，默认 smart。compact 仅保留执行和内核状态及错误，off 不记录；切换清空内存队列。`sourceHash` 比较已执行版本与编辑版本，`unexecuted` 同时进入面板与工具快照。
+- **模式。** 会话镜像存 `syncMode`，默认 smart。compact 自动记录执行、内核状态及错误，off 停止自动记录。切换模式时 `forget({keepReferences:true})` 保留手动引用，off 下引用不附当前页和大纲。`sourceHash` 比较已执行版本与编辑版本，`unexecuted` 同时进入面板与工具快照。
+- **显式引用。** `#referenceCell` 校验当前页、稳定格 ID 和点击时的 `ifRevision`。宿主从已保存源码、已完成的输出或错误构造 `reference` 事件。结果按执行时的 `runContext` 描述，保留源码摘录、哈希、启动版本、服务器、内核和状态。该字段只随镜像保存，`cellView` 排除它，清空结果时删除。旧镜像、导入项缺失来源时标记未知。HTML 取可见文本，图片仅说明格式。
+- **引用队列。** 跨页以页 ID、格 ID、部位去重。历史引用另加 `runId`，使同格多次运行可以分别选择。只替代对应版本的自动运行记录。点击后保留快照到移除或交付。最多 8 条，正文为消息头预留 500 字符，淘汰自动项仍放不下时拒绝新引用并保留原队列。单条沿用源码、普通输出和报错的摘录预算。
 - **不写会话日志。** 这里不直接 `session.append`：交付时机和"这一轮到底发不发"由 `agent` 决定，
   绕过它会让一条 note 凭空开出一轮对话。
 
@@ -240,10 +272,16 @@ jupyter_execute
 | 默认连接 | 第一台添加的成为默认；`jupyter_connect` 把新连接设成默认；没有默认时 `resolve(undefined)` 报 `JUPYTER_NOT_CONFIGURED` 并列出已连接的服务器 |
 | 绑定存哪 | `$DSH_HOME/jupyterlab/kernels.json`，键是 `<服务器>::<会话 id>`。旧版（单服务器）的原始地址键仍然读得到：读时按后缀 `<会话>` 扫描、前缀归一化后比对，写时统一成规范键并删掉旧拼写 |
 | 并发首次执行 | `#opening` 按绑定键共享 `#openKernel` 的 Promise，完成或失败后清理。显式启动等待在途启动完成再替换。连接建好后仍由内核队列执行 |
-| 重启后 | 读绑定 → `GET /api/kernels/<id>` 验证 → 活着就 attach，死了才新建。**按服务器各自验证**，互不影响 |
+| 重启后 | 读绑定 → `GET /api/kernels/<id>` 验证 → 普通内核不存在时可新建，外部共享内核失效时必须重新选择或断开。**按服务器各自验证**，互不影响 |
 | 移除连接 | `removeServer()` 关掉这台服务器在**所有会话**上的信道，并删掉它所有的 `kernels.json` 条目；服务器上的内核照旧活着，之后可以重新加回来 attach |
 | 状态查询 | 面板的状态行用 `maxAgeMs: 2000` 的 memo（按 `<服务器>::<会话>` 键）；工具调用不 memo（默认 0），内核动作时失效 |
 | 解析预热 | 每次添加连接（含挂载时）在后台跑 `resolveHost`，把唯一那 5 s 从首次执行挪到加载时 |
+
+**连接外部内核。** `JupyterTasks.list` 将 `/api/sessions` 里的 Notebook 路径按内核归组为 `notebookPaths`，控制台路径只保留在原有的 `paths`。面板通过 `kernelPages` 展示本会话同服务器的页面。确认前后检查当前页、服务器、运行中的任务及旧绑定。候选通道建好后再次核验路径与内核 ID，再替换旧通道。握手失败保留原连接，`#changing` 阻止并发切换和新执行。
+
+`kernels.json` 的外部绑定带 `shared:true` 和可选 `path`。执行时跳过项目初始化和工作目录变更。断开只移除本地绑定，切换不关闭旧内核。重启或关闭共享内核需在管理页确认或由工具显式指定内核 ID。面板通过 `kernelChanged` 发 `notebook` 事件重新读取视图。
+
+面板查询 `sessionKernel` 时传入 `allowOffline:true`。共享内核已消失时返回 `dead`，暂时无法查询时返回 `unavailable`。两种状态都保留本地断开入口，禁用中断按钮。工具查询仍报告原始连接错误。
 
 ### 3.2 笔记本（宿主，按会话）
 
@@ -279,7 +317,14 @@ jupyter_execute
 - **旧镜像（`{cells, path, revision}`）读成 `main`**：升级不该丢掉用户唯一的那一页。
 
 单元格结构（`CellView`）：`id` `kind` `source` `previousSource` `rev` `status` `executionCount`
-`durationMs` `outputs` `error`。
+`durationMs` `outputs` `error`。还有可选的 `phase` `startedAt` `executingAt` `waitMs`、上次结果的
+`runServer` `runKernelId` `runStatus` 以及 `historyCount`。
+
+**历史快照。** `#rememberRun` 在正常结算、内核错误或宿主失败时调用 `rememberRun`，用提交时的源码和最终输出构造快照。历史随会话镜像保存。`cellView` 去除 `history` 和 `runContext` 正文。镜像合并写的 `isHeavy` 计入历史字节。导出和远端副本仅含当前文档。
+
+- `MAX_RUNS` 为每格 5 次，每页 `MAX_HISTORY_BYTES` 为 1 MiB。按序列化后的 UTF-8 字节计算，`historyBytes` 用 WeakMap 缓存不可变记录的大小。超出时淘汰最早记录，收尾事件可带 `historyCounts` 字典，仅更新被淘汰的兄弟格计数。
+- `MAX_RUN_CHARS` 为 16384 个 UTF-16 码元，源码取开头、输出和错误取末尾，`MAX_RUN_OUTPUTS` 为最后 32 项。图片只存同源资产 URL。`withoutImages` 去掉内联图片，超长 HTML 转文本。省略内容带 `sourceTruncated` 或 `outputTruncated`。
+- `runHistory` 只读当前页的指定格，不连接内核。`#selectedCell` 校验页、格和当前版本，`historyRun` 校验历史 ID。恢复走已有用户编辑路径，保留现有输出和执行哈希。运行中、非代码格或源码不完整时拒绝恢复。
 
 **`previousSource` 是模型改写的痕迹。** `jupyter_notebook` 的 `update` 带 `origin: 'agent'`，
 宿主把被替换的源码留在 `previousSource` 里，面板据此显示"有改动"徽标与行级 diff。用户自己
@@ -290,10 +335,9 @@ jupyter_execute
 **`revision` 与 `rev` 不是一回事：**
 
 - `revision`：整本笔记本的版本号，任何变更都 +1。轮询的 `?since=` 比的是它。
-- `rev`：单个单元格的版本号。`updateCell` / `clearOutput` / 一次运行结束时 +1；**只有**它变了，
-  客户端才需要换掉那个单元格对象，`React.memo` 才拦得住兄弟节点。
+- `rev`：单格版本号。更新、清空、开始运行、阶段变化和结算都会递增。静止格可在 `rev` 和 `historyCount` 都相同时复用对象。
 
-**视图是浅拷贝。** `view()` 对每个 cell 做 `{...cell}` 而不是深拷贝：路由紧接着 JSON 序列化，
+**视图是浅拷贝。** `view()` 对每个 cell 使用 `cellView` 投影，路由紧接着 JSON 序列化，
 深拷贝只会把 base64 图再复制一遍。`view()` 只在有待发 note 时带 `pendingNotes`（头部徽标的计数）
 与 `notes`（`[{key, summary}]`，点开徽标看的就是它）；`?since=<revision>` 命中时同样带这两个
 字段，不碰 Jupyter——note 被取走后 revision 不变，徽标与列表只能靠这个短答案归零。
@@ -329,6 +373,7 @@ jupyter_execute
 - `prepare` 用现有客户端的 Contents GET / PUT 创建目录，`#startKernel` 传 `path`。执行前按通道和目录复用 `enter`，Python 通过 `KernelConnection.execute` 在原队列里验证随机标记文件、写权限和工作目录，`storeHistory: false`。标记在 finally 中清理。非 Python 依赖服务器启动路径。项目路径随工具结果、快照与面板通知进入上下文。
 - `#scheduleSave` 在编辑或执行结束后延迟 900 ms，跳过运行中的页。`#saveRemote` 在捕获的文档上序列化，`RemoteProjects.save` 对同一路径串行。服务器、项目、文件名、上次 PUT 返回的 `last_modified` 和状态随页落盘。重载会恢复 pending/saving。短轮询传 `remote`，不读远端文件。
 - 首次保存拒绝已存在的文件，后续保存先比较版本，远端删除也视为冲突。GET 与 PUT 之间没有原子比较交换，其他进程仍可能抢写。打开远程文件先解析再新建页，不绑定原文件，避免有损往返。重命名、删除仅改面板，已保存文件保持原路径。
+- 通过面板按文件连接已有内核时，若目标是本会话同服务器的 DSH 保存文件，等在途保存结束后才允许连接，取消待执行的同路径保存并标记冲突。`isSharedPath` 在实际保存前检查握手中或已绑定的目标文件，避免自动覆盖，允许另存。
 
 ## 4. 面板契约
 
@@ -352,6 +397,7 @@ jupyter_execute
 | `connectServer` | 加一个连接并 probe 它 | `{url, name?, token?, password?, username?, cookie?, kernelName?}`；验证通过后才更新连接；成功后发 `notebook` 事件 |
 | `forgetServer` | 移除一个连接 | `{server}`；关掉本进程到它的信道、删它的内核绑定；绑定它的页**保留键**、显示未连接，绝不回退到别的服务器 |
 | `bindServer` | 把当前页绑到另一台已连接的服务器 | `{server}`；未知服务器报错；会停全量运行；发 `notebook` 事件 |
+| `inspectVariables` | 查询当前页的变量或表格 | 路由层单独处理，返回检查结果，不进入 `Notebooks.command`，不更新 revision、镜像、活动或运行历史 |
 | `runCell` | 保存草稿并执行（markdown 直接渲染） | 立即返回，输出走 SSE |
 | `runAll` | 校验 notebookId 和 drafts 中每格的 base，保存当前页草稿后顺序执行非空 code 格 | 立即返回；`stopOnError` 可选；停止靠 `interrupt` 或 `stopRunAll` |
 | `importNotebook` | 用 `.ipynb` 的 JSON 替换（`mode:'append'` 则追加） | 整本一个 `replace` 事件；无法保留的内容放进 `message` |
@@ -359,7 +405,11 @@ jupyter_execute
 | `setProject` | 选择或创建项目目录 | 需要当前 notebookId、server、root 和新 path，下一次执行应用 |
 | `openRemote` | 将远端 path 打开为副本 | 保留旧页和远端原件 |
 | `saveRemote` | 立即保存已提交内容 | 冲突时只允许 copy 另存 |
-| `setSyncMode` | 切换 smart / compact / off | 切换时清队列并写会话镜像 |
+| `attachKernel` / `detachKernel` | 按文件选择空闲共享内核、断开外部绑定 | `notebookId`、`server`、`kernelId`、`expectedKernelId`，连接额外传 `path` |
+| `referenceCell` | 主动引用，合入下一步上下文 | `notebookId`、`id`、`ifRevision` 和 `part: source / output / error`，指定 `runId` 可引用旧运行，正文取自宿主 |
+| `restoreRun` | 恢复历史源码 | `notebookId`、`id`、`ifRevision`、`runId`，不执行 |
+| `clearHistory` | 清该格全部历史 | `notebookId`、`id`、`ifRevision`，保留当前输出和待发送引用 |
+| `setSyncMode` | 切换 smart / compact / off | 切换时清自动记录，保留手动引用并写入模式到会话镜像 |
 | `discardNote` | 移除一条 | 校验 uid，避免移除已更新的记录 |
 | `discardNotes` | 丢弃待交给模型的 note | 不改 revision，只清缓冲 |
 | `setPath` | 设置笔记本路径 | 尚未用于读写 `.ipynb` |
@@ -370,16 +420,21 @@ jupyter_execute
 | 方法 | 路径 | 参数 | 响应 |
 | --- | --- | --- | --- |
 | `GET` | `/api/jupyterlab/tasks` | 可选 `server` | 连接、内核、会话路径和笔记本摘要 |
+| `GET` | `/api/jupyterlab/tasks` | `connections=1` | 只读已保存的连接 |
+| `GET` | `/api/jupyterlab/tasks` | `discover=1` | `{candidates:[{id,url,port,authMode,added}]}`，独立于任务轮询和已保存的连接 |
 | `GET` | `/api/jupyterlab/tasks` | `preview=1`、`server`、`session`、`notebookId`，可选 `offset`、`check=1` | 只读分页预览、保存状态和可选的远程版本检查 |
 | `POST` | `/api/jupyterlab/tasks` | 显式 `server` 与操作目标 | `{ok: true}` 或 400 + `{error}` |
+| `GET` | `/api/jupyterlab/notebook` | `sessionId`、`notebookId`、`id`、`history=1` | `{notebookId,id,rev,history}`，最新在前 |
 | `GET` | `/api/jupyterlab/notebook` | `sessionId`、可选 `since` | 完整视图，或 `unchanged: true` |
-| `POST` | `/api/jupyterlab/notebook` | JSON：`sessionId` + `action` + 参数 | 新视图；失败时为 `{error}` |
+| `POST` | `/api/jupyterlab/notebook` | `action: "inspectVariables"`、`sessionId`、`notebookId`、`server`、`kernelId`、`mode` 与查询参数 | `{status,server,kernelId,variables,total,nextFrom?,truncated?}` 或 `{status,server,kernelId,table}`，不可用时返回状态或错误 |
+| `POST` | `/api/jupyterlab/notebook` | 其他命令的 `sessionId`、`action` 与参数 | 新视图，失败时为 `{error}` |
 | `GET` | `/api/jupyterlab/notebook/stream` | `sessionId` | `text/event-stream` |
 | `GET` | `/api/jupyterlab/asset` | `name=<sha20>.<ext>` | 图片字节，`immutable` |
 | `GET` | `/api/jupyterlab/notebook/download` | `sessionId` | `.ipynb` 文件，`attachment` |
 
 约定：
 
+- `inspectVariables` 在查询前后校验当前页、已连接的服务器与内核绑定，目标变化返回 `changed`，不会把旧结果发送给新页面。查询文本只放 POST 正文。`mode` 为 `list` 时接受 `search/from/count`，`detail` 只接受 `name`，`table` 接受 `name`、行分页、`columnFrom/columnCount`、`sortColumn/direction`、`filterColumn/search`。模型工具不开放表格模式。
 - **笔记本命令失败返回 200 + `{error}`**，只有"请求体不是 JSON"是 400。理由是面板要把错误显示在
   原位，而 4xx/5xx 会被 `callHost` 当成传输故障处理。
 - **命令不带 `request.signal`。** 带着它，用户刷新页面就等于取消命令；`runCell` 更糟——中断会
@@ -457,11 +512,25 @@ dataUrl}`），客户端两种都认。
 
 ### 4.6 客户端
 
+- `InspectionPane` 可拖动或用方向键调节高度。变量、依赖与终端互斥显示，收起终端保留连接。换页或切换服务器时清空面板选择。
+- `VariableBrowser` 仅在展开且存在可用内核时挂载，按会话、页面、服务器、内核与打开次数隔离请求，忽略卸载后的响应。列表仅取元数据，选中后才挂载 `VariableDetail` 或 `DataGrid`。仅对同服务器和内核上成功运行、未改动且源码为单个标识符的 HTML 表格输出提供实时入口。执行期间卸载检查结果，结束后若面板仍开着只重读列表。
+- `DataGrid` 按实际返回的行列数翻页，用起点栈支持上一页。预算不足时尝试缩窄列窗口，跨当前列页的搜索保留原列范围。展开使用原生 dialog，复制用 `gridTSV` 生成含表头和索引的当前页，保护公式前缀。关闭面板后不保存筛选词和样本。
+- `DependencyPanel` 仅在展开时按 `languageFor` 处理当前页 Python 代码。无内核时沿用编辑器的 Python 默认值。`dependencyStatements` 切分语句，`pythonNames` 估算读写名称，`analyzeDependencies` 按文档顺序关联最近的写入者。草稿变化推迟到输入更新后处理，选中格的间接影响通过 `affected` 按需遍历。未执行的修改、已标记的上游或同一内核中晚于下游的上游执行计数都会标记 `stale`。点击关系只定位格子，不保存或执行。
+- `DEPENDENCY_LIMITS` 限制前 500 个代码格、单格 32768、合计 524288 个 UTF-16 码元和 48 层嵌套。遇到动态语句或超限时标记 `uncertain`。跨页状态、外部副作用与执行顺序可能使静态关联不完整。
+
+- `RunClock` 仅在进行中的格子内刷新秒数。执行时从发送时刻重新计时。小于 100 ms 的等待仅在详细信息中显示。结果来自其他服务器或内核时标注当前环境。内核 ID 在重启后可能不变，无法单凭编号判断变量是否仍存在。
+- `RunHistory` 按需挂载，用会话、页、格、版本和历史条数隔离异步响应。恢复与清空需要确认，草稿保护在渲染及提交时各检查一次。历史引用不会点亮当前格的引用按钮。
+- `useCharts` 将固定列表按 `CHART_PREFIX + sessionId` 存在标签页 sessionStorage，`readCharts` 仅读取通过 `CHART_ASSET` 校验的 URL 和简短标题，最多 `MAX_CHARTS = 4` 张。图片由 `ChartWorkspace` 在原生 dialog 内缩放和比较，范围 50% 到 400%，步长 25%。固定记录不延长资源的缓存寿命。任务预览不显示固定入口。
+- `kernelSelector` 从底部状态行打开。按需读取 `TASK_ROUTE`，刷新或关闭后忽略过期响应。选中某个路径后显示同服务器页面，再确认连接或断开。切换页面、服务器、内核后旧选择失效。
+- `Cell` 工具栏引用保存版本，输出区引用结果和错误。草稿与源码不符时禁止引用源码，运行中不提供输出引用。底部的引用可逐项移除，打开原有上下文面板查看实际交付的正文。
+
 `sidebar.panellist` 的入口和 `main` 的根视图共用 `PANEL_ID`。`TaskManager` 每 5 秒更新当前服务器，按请求序号忽略过期响应。`guardStartup` 只检查首次挂载的会话，等宿主采纳布局后再判断活动标签；仅收起恢复为展开的 Jupyter 页。通过 `OpenButton` 或 `revealTask` 主动打开时，`explicitlyOpened` 使首次布局检查失效。
 
 任务归属在客户端订阅 `sessions.list` 和 `workspaces.list`，按 `sessionIds` 关联，不读对话正文。`TaskPreview` 按服务器、会话、文档 ID 隔离请求，只在运行时每 1.3 秒刷新。预览直接读内存或镜像，避免激活工作台、切页、获取内核或注入活动。每次 20 格，单格源码最多 8192 个 UTF-16 码元，输出最多 32 项、文本共 16384 个码元。图片只接收同源资产，HTML 预览限表格与文本标签，Markdown 图片转换为链接。手动刷新通过 Contents 元数据对比保存版本。显式 `open` 操作才允许切页，已有全部运行时禁止切走。跳转依赖 `uiWorkspace.openSession`，确认右栏挂载了目标会话再打开页签。
 
 服务器管理独立于会话。右栏和任务页共用管理入口，`ServerEditor` 的 `.dshj-connections-grid` 在宽屏并排显示列表和表单，容器宽度不超过 850px 时上下排列。`TaskManager` 显示 `ServerEditor` 时暂停任务轮询，`GET /api/jupyterlab/tasks?connections=1` 只读本地连接列表，远程离线也可操作。向同一路径 POST `connectServer` 验证后保存，`forgetServer` 需要 `confirm: true`。成功后 `Notebooks.serversChanged` 向已订阅的会话广播 `notebook` 事件刷新选择器，不创建会话或改绑页面。
+
+`ServerEditor` 在挂载和手动重新检测时请求 `?discover=1`，结果只更新候选列表。`chooseLocal` 清空旧凭据，预填名称、地址与认证方式。改地址会解除候选关联。提交时只有选中令牌认证且令牌框为空的候选才带 `useLocalToken: true`。管理页以 `.dshj-root.dshj-tasks` 的 11px 为基准，标题与行名按 em 缩放。任务预览和右栏同步预览的同名样式分别限定在 `.dshj-tasks` 与 `.dshj-notes` 下。
 
 `JupyterTasks.list` 合并当前服务器的内核、Jupyter 会话路径、`taskBindings` 和 `taskPages`，不创建会话，不返回源码。未加载的本地镜像按修改时间和大小缓存摘要。`runTask` 在切页前后核对服务器、文档 ID 和修订号，再进入原有 `runAll` 队列。`controlKernel` 限定已选服务器上的具体内核 ID，中断前停止后续格，重启保留持久绑定，关闭清除相关绑定。独立内核不占用 DSH 会话绑定。
 
@@ -646,6 +715,10 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 凭据落盘只有两处，都是明文：profile YAML，和 `$DSH_HOME/jupyterlab/servers.json`（`0600`）。
 后者只写运行时添加的连接——配置里点名的服务器每次启动重新生效，不进这个文件。
 
+**本机发现。** `runtimeDirectories` 优先使用宿主的 `JUPYTER_RUNTIME_DIR`、`JUPYTER_DATA_DIR/runtime`，否则检查平台默认目录。`readRecord` 只读当前用户的 `jpserver-<pid>.json`、`nbserver-<pid>.json` 普通文件（最多 64 KiB），校验进程与文件中的 PID。旧文件由 Jupyter 自行管理。用端口、协议和路径构造 IPv4 回环地址，忽略文件中的完整 URL。通过 `httpRequest` 匿名读 `/api` 检查版本，超时 1 秒。候选不含凭据或目录，`authMode` 只提示默认填写方式，密码服务器可能报告 `password: false`。
+
+`connectServer` 收到 `localId` 时，`resolveLocalServer` 重新读取记录并校验标识、原地址和存活状态。进程号可能被复用，发现与确认都只取同地址最新的记录。已添加的地址拒绝覆盖，只有发现流程把 `localhost` 与 `127.0.0.1` 视为同一地址。宿主按需取本机令牌，再走已有的验证和保存流程。测试时可用 `JUPYTER_TEST_RUNTIME_DIR` 指向临时服务器的独立运行目录，配合回环 IP 的 `JUPYTER_TEST_URL` 跑 `test/e2e.mjs`。
+
 ### 5.3 错误码
 
 `JUPYTER_ERROR_CODES`：`INVALID_URL` `NOT_CONFIGURED` `UNREACHABLE` `NOT_JUPYTER` `AUTH`
@@ -659,7 +732,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 
 | 场景 | 行为 |
 | --- | --- |
-| 内核不存在 / 已死 | 发代码前先验证绑定；活着 attach，死了重建。瞬时失败不 shutdown |
+| 内核不存在 / 已死 | 自建内核可重建。外部共享绑定保留，拒绝静默切换。瞬时失败不 shutdown |
 | 执行超时 / 被取消 | `interrupt`，返回已产出的输出，`status: timeout/aborted` |
 | 中断后第一格被拒 | Jupyter 回 `aborted`（没跑），重试一次；第二次仍失败才报错 |
 | 内核断开 | `status: disconnected`，输出保留已收到的部分 |
@@ -693,6 +766,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 | --- | --- | --- |
 | `lib/index.js` | Cordis 插件：Config、系统提示、六个工具、接线 | `apply` `Config` |
 | `lib/connections.js` | 服务器注册表：键、名称、凭据、describe 列表、`servers.json` 持久化 | `ServerRegistry` `ServerLink` `serverKey` `serverLabel` `normalizeServerSettings` |
+| `lib/discovery.js` | 本机运行记录、匿名存活检查与提交时复核 | `discoverLocalServers` `resolveLocalServer` `localServerAdded` |
 | `lib/runtime.js` | 每服务器每会话的内核状态：绑定、重连、镜像 | `JupyterRuntime` `normalizeSettings`（兼容 re-export） |
 | `lib/server.js` | REST 客户端：URL、token/密码/**代理 cookie** 认证、XSRF、cookie 罐 | `JupyterServerClient` `normalizeJupyterUrl` `JupyterError` |
 | `lib/transport.js` | 出站 HTTP（keep-alive、缓冲、abort） | `httpRequest` `combineSignals` |
@@ -701,7 +775,10 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 | `lib/kernel.js` | 内核消息协议、输出归一化、产物落盘 | `KernelConnection` `summarizeOutputs` `collectArtifacts` |
 | `lib/notebook.js` | 面板模型：单元格、增量渲染、后台运行、镜像、页面的服务器绑定 | `Notebooks` `OutputRenderer` `renderableOutputs` |
 | `lib/ipynb.js` | `nbformat` 4 的读写（纯函数，无 I/O） | `notebookToIpynb` `ipynbToCells` |
-| `lib/activity.js` | 面板活动的缓冲与交付：note 文案、批量消息、`agent/pre-step` 钩子 | `NotebookActivity` `messageForNotes` `registerContextInjection` |
+| `lib/variables.js` | Python 变量查询、采样和共用回复校验 | `variableQuery` `readVariables` `requireVariableName` `requireSearch` `probeExpression` `readProbe` |
+| `lib/table.js` | DataFrame 只读分页、筛选、排序与回复校验 | `tableQuery` `readTable` |
+| `lib/history.js` | 单格运行快照、查找和页级预算 | `rememberRun` `historyRun` `historyBytes` |
+| `lib/activity.js` | 面板活动的缓冲与交付：note 文案、批量消息、`agent/pre-step` 钩子 | `NotebookActivity` `messageForNotes` `registerContextInjection` `referenceSource` `withoutImages` |
 | `lib/assets.js` | 内容寻址图片仓库 | `AssetStore` `assetUrl` |
 | `lib/tasks.js` | 全局任务列表与控制 | `JupyterTasks` |
 | `lib/routes.js` | 五条同源路由（含 SSE） | `registerNotebookRoutes` `*_ROUTE` |
@@ -715,10 +792,10 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 | --- | --- | --- |
 | `test/transport.mjs` | DNS 缓存、连接复用、`Host`、帧编解码、内核断线后移除取消监听器 | 否（自带 peer） |
 | `test/ipynb.mjs` | `.ipynb` 的往返、丢失项、预算、`nbformat` 版本检查 | 否（纯函数） |
-| `test/notebook.mjs` | 命令、视图、增量渲染、SSE、资源路由、镜像 | 否（注入假 execute） |
+| `test/notebook.mjs` | 命令、视图、增量渲染、SSE、资源路由、镜像、变量查询目标校验 | 否（注入假 execute） |
 | `test/activity.mjs` | note 文案、批量消息、`agent/pre-step` 的交付与守卫 | 否（假 agent 与假 ctx） |
-| `test/client.mjs` | 注册、渲染路径、点击、流式补丁、memo 身份、高亮语言、键盘、aria | 否（假 React 装载，不跑真实 DOM） |
-| `test/e2e.mjs` | 认证、执行、持久化、超时、内核生命周期；多连接（两条键、各自内核、绑定/移除、`servers.json` 与 `kernels.json` 语义、配置连接不落盘） | **是** |
+| `test/client.mjs` | 注册、渲染路径、点击、流式补丁、memo 身份、高亮语言、键盘、aria、变量面板、交互表格与 Python 依赖分析 | 否（假 React 装载，不跑真实 DOM） |
+| `test/e2e.mjs` | 认证、执行、持久化、超时、内核生命周期、变量探查、DataFrame 分页与预算、多连接（两条键、各自内核、绑定/移除、`servers.json` 与 `kernels.json` 语义、配置连接不落盘） | **是** |
 | `test/register.mjs` | 真 cordis 上下文 + 真 tools 注册表；`Config.servers`、`server` 参数、在两条连接上执行 | 部分（挂载即可） |
 
 跑法见 `AGENTS.md` 的「验证」。改宿主半边的协议行为，`e2e` 必须跑；
@@ -729,7 +806,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 
 ## 10. 已知边界（有意的）
 
-- 面板是笔记本的**子集**，不是 JupyterLab：无补全、无变量检查器、无调试器。高亮只有
+- 面板无补全或调试器。变量检查需要 Python 内核，交互表格只支持 pandas DataFrame（§2.1）。高亮只有
   Python / R / Julia 三套词汇，其余内核（Scala、C++ …）只能按纯文本显示——宁可不上色，
   也不套用错误的语法。
 - **没有命令模式**：`Esc` 是"离开编辑器"，不是 vim 式的普通模式；单元格之间的移动靠按钮或 Tab。
@@ -756,8 +833,7 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
   一部分；代价是一次探索很长的会话会让笔记本变长，暂时不做折叠或清理。
 - `jupyter_notebook` 的 `run` 会等结果（工具调用需要一个答案），而面板的 `Run` 立即返回
   （用户需要看到输出在长跑时流出来）。同一个 `#beginCodeRun`，两种等待策略。
-- 内核按 `<服务器>::<会话>` 绑定：一个会话在每台服务器上各有一个内核，两个会话即使连同一台
-  服务器也各有一个。跨会话共享内核属于能力扩展，不在当前范围。
+- 内核按 `<服务器>::<会话>` 绑定：同一服务器上不同会话默认各用自己的内核。显式选择同一外部内核后，变量、工作目录、中断和重启均影响连接该内核的客户端，文档与聊天记录仍各自独立。
 - **远端服务器必须从 Harness 所在机器可直接访问**：没有 SSH 隧道/端口转发，只监听对方
   `127.0.0.1` 的 Jupyter 连不上。`.local`/`.internal` 名字、可路由 IP、带路径前缀的反向代理都行。
 - **凭据是明文文件**：`servers.json` 权限 `0600`（与 profile YAML 同级），
