@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -136,6 +136,83 @@ const notebooks = new Notebooks({ directory, execute: fake.runtime.execute, kern
 notebooks.setKernelAction(async (action) => `kernel ${action} done`)
 
 console.log('notebook model')
+
+await check('project documents survive restart, share changes and keep kernel and activity ownership', async () => {
+  const root = mkdtempSync(path.join(directory, 'workspace-'))
+  const workspaces = () => [{ id: 'alpha', path: root, sessionIds: ['a', 'b'] },
+    { id: 'beta', path: root, sessionIds: ['c'] }]
+  const runtime = fakeRuntime()
+  const activity = new NotebookActivity()
+  const options = { directory: path.join(root, '.mirrors'), workspaces, activity, ...runtime.runtime }
+  const model = new Notebooks(options)
+  const seen = []
+  const release = model.subscribe('b', event => seen.push(event))
+  const create = file => model.command('a', { action: 'newNotebook', path: file })
+  const file = 'reports/分析.ipynb'
+  try {
+    const old = await model.view('b')
+    const view = await create(file)
+    assert.equal(view.path, file)
+    assert.ok(seen.some(e => e.type === 'notebook'))
+    assert.equal(model.snapshot('b').notebook, '分析')
+    assert.equal(model.snapshot('c').notebook, 'main')
+    assert.equal(activity.pending('b'), 0)
+    assert.equal(activity.pending('a'), 1)
+    const id = view.cells[0].id
+    await assert.rejects(model.command('b', { action: 'addCell', expectedPage: old.notebookId }), /changed/)
+    await model.command('b', { action: 'updateCell', id, source: 'print(42)' })
+    assert.equal(model.focusedCell('a', id).source, 'print(42)')
+    for (const action of ['updateCell', 'runCell']) {
+      await assert.rejects(model.command('a', { action, id, source: 'stale', base: '' }), /changed/)
+    }
+    await model.runCellNow('b', id)
+    assert.equal(runtime.runs.at(-1).sessionId, 'b')
+    const saved = JSON.parse(readFileSync(path.join(root, file), 'utf8'))
+    assert.equal(saved.nbformat, 4)
+    assert.ok(saved.cells[0].outputs.length)
+    assert.equal(saved.cells[0].source.join(''), 'print(42)')
+    assert.deepEqual(model.folders('b', '').folders, ['reports'])
+    symlinkSync(directory, path.join(root, 'outside'))
+    for (const invalid of [undefined, '', '/tmp/a.ipynb', 'a.txt', '../a.ipynb', 'outside/a.ipynb', file]) {
+      await assert.rejects(create(invalid))
+    }
+    assert.equal(model.snapshot('a').notebook, '分析')
+  } finally { release(); model.dispose() }
+  const restored = new Notebooks(options)
+  try {
+    const page = restored.snapshot('b')
+    assert.equal(page.path, file)
+    assert.equal(page.cells[0].source, 'print(42)')
+    writeFileSync(path.join(root, file), 'external')
+    const conflict = await restored.command('b', { action: 'addCell', source: 'change' })
+    assert.match(conflict.localError, /changed/)
+    assert.equal(readFileSync(path.join(root, file), 'utf8'), 'external')
+    await restored.command('a', { action: 'deleteNotebook', notebook: '分析', notebookId: conflict.notebookId, confirm: true })
+    assert.equal(readFileSync(path.join(root, file), 'utf8'), 'external')
+  } finally { restored.dispose() }
+})
+
+await check('project imports old conversation mirrors once, including duplicate names', async () => {
+  const root = mkdtempSync(path.join(directory, 'legacy-'))
+  for (const id of ['first', 'second']) {
+    writeFileSync(path.join(root, id + '.json'), JSON.stringify({ cells: [{ source: id, kind: 'code' }] }))
+  }
+  const options = { directory: root, workspaces: () => [{ id: 'test', path: root, sessionIds: ['new', 'first', 'second'] }] }
+  const model = new Notebooks(options)
+  try {
+    assert.deepEqual((await model.view('new')).notebooks, ['main', 'main 2'])
+    const other = await model.command('new', { action: 'switchNotebook', notebook: 'main 2' })
+    assert.equal(other.cells[0].source, 'second')
+    assert.notEqual(other.notebookId, 'main')
+    await model.command('first', { action: 'reset' })
+  } finally { model.dispose() }
+  const next = new Notebooks(options)
+  try {
+    assert.deepEqual((await next.view('second')).notebooks, ['main'])
+    assert.equal(next.snapshot('first').cells[0].source, '')
+    assert.match(readFileSync(path.join(root, 'second.json'), 'utf8'), /second/)
+  } finally { next.dispose() }
+})
 
 await check('a fresh session starts with one empty cell and no kernel requirement', async () => {
   const view = await notebooks.view(SESSION)
@@ -1232,6 +1309,39 @@ function noteRecorder() {
 
 const LOCAL = { url: 'http://local.test:9003', token: 'local-secret' }
 const REMOTE = { url: 'http://remote.test:9002', password: 'remote-secret' }
+
+await check('local pages retain per-server copy versions after rebinding and offline editing', async () => {
+  const root = mkdtempSync(path.join(directory, 'copies-'))
+  const connections = fakeConnections([LOCAL, REMOTE])
+  const versions = []
+  const model = connectedModel(connections, {
+    directory: path.join(root, '.mirrors'),
+    workspaces: () => [{ id: 'copies', path: root, sessionIds: ['a', 'b'] }],
+    projects: {
+      resolve: () => 'custom', copyRoot: () => 'DSH/projects/copies',
+      async save(server, root, name, document, version) {
+        versions.push(version)
+        return { path: root + '/notebooks/' + name, version: 'v' + versions.length }
+      },
+    },
+  })
+  try {
+    const view = await model.command('a', { action: 'newNotebook', path: 'data.ipynb' })
+    const save = server => model.command('b', { action: 'saveRemote', server, notebookId: view.notebookId, root: 'custom' })
+    assert.match(view.remote.path, /^DSH\/projects\/copies\/notebooks\/data-/)
+    await save(LOCAL.url)
+    await model.command('b', { action: 'bindServer', server: REMOTE.url })
+    await save(REMOTE.url)
+    await model.command('a', { action: 'bindServer', server: LOCAL.url })
+    await save(LOCAL.url)
+    await connections.forgetServer(LOCAL.url)
+    await model.command('b', { action: 'addCell', source: 'offline()' })
+    await connections.connectServer(LOCAL)
+    assert.equal((await model.view('a')).remote.status, 'pending')
+    assert.equal((await save(LOCAL.url)).remote.status, 'saved')
+    assert.deepEqual(versions, [undefined, undefined, 'v1', 'v3'])
+  } finally { model.dispose() }
+})
 
 await check('preparation, queue and execution share one running lock and track the request actually sent', async () => {
   const session = 'phase-panel'

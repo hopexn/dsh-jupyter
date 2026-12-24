@@ -247,6 +247,33 @@ await check('an unreachable host produces an unreachable error', async () => {
 })
 
 console.log('\nexecution')
+await check('a local project notebook keeps its versioned DSH copy across chats and custom kernel directories', async () => {
+  const key = 'workspace-' + Date.now()
+  const workspaces = () => [{ id: key, path: stateDirectory, sessionIds: ['chat-a', 'chat-b'] }]
+  const projects = new RemoteProjects(runtime, () => 'custom/' + key, () => key)
+  const options = { workspaces, projects,
+    servers: () => ({ configured: true, default: runtime.defaultServer(), servers: runtime.servers() }) }
+  let model = new Notebooks(options)
+  try {
+    const view = await model.command('chat-a', { action: 'newNotebook', path: 'notes/report.ipynb' })
+    const target = { action: 'saveRemote', server: view.server, notebookId: view.notebookId, root: view.remote.root }
+    const first = await model.command('chat-b', target)
+    assert.equal(first.remote.status, 'saved', first.remote.error)
+    assert.ok(first.remote.path.startsWith('DSH/projects/' + key + '/notebooks/'))
+    model.dispose()
+    model = new Notebooks(options)
+    assert.equal(model.snapshot('chat-b').remote.path, first.remote.path)
+    await model.command('chat-b', { action: 'updateCell', id: view.cells[0].id, source: 'x = 42' })
+    const next = await model.command('chat-a', target)
+    assert.equal(next.remote.status, 'saved', next.remote.error)
+    assert.equal(next.remote.path, first.remote.path)
+    const document = await projects.open(view.server, next.remote.path)
+    assert.match(String(document.cells[0].source), /x = 42/)
+    assert.match(readFileSync(path.join(stateDirectory, view.path), 'utf8'), /x = 42/)
+    assert.equal(model.taskPages(view.server).filter(item => item.notebookId === view.notebookId).length, 1)
+  } finally { model.dispose() }
+})
+
 await check('remote projects isolate sessions, verify cwd and protect external edits', async () => {
   const session = 'project-' + Date.now()
   const projects = new RemoteProjects(runtime, (id, server) => model.projectSelection(id, server))
@@ -825,6 +852,7 @@ await check('attach by notebook path preserves external state and cwd across rem
     await running
     const attaching = model.command(id, attach)
     assert.equal(panel.isSharedPath(id, FIRST_KEY, file), true)
+    assert.equal(panel.isSharedPath('sibling', FIRST_KEY, file, ['sibling', id]), true)
     await assert.rejects(panel.execute(id, 'print("wrong kernel")'), /changing/)
     const attached = await attaching
     assert.equal(attached.kernel.shared, true)
@@ -845,6 +873,7 @@ await check('attach by notebook path preserves external state and cwd across rem
     assert.equal(restored.kernel.shared, true)
     assert.equal(restored.kernel.path, file)
     assert.equal(panel.isSharedPath(id, FIRST_KEY, file), true)
+    assert.equal(panel.isSharedPath('sibling', FIRST_KEY, file, ['sibling', id]), true)
     assert.equal(panel.openChannelCount, 0)
     await checkShared()
     await assert.rejects(panel.kernelAction(id, 'restart'), /shared/)

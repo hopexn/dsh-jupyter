@@ -26,13 +26,20 @@ You can also ask the agent to use a connected server. For example:
 
 ## Using Notebook
 
-Pages on the same server in one conversation share a kernel and project directory. Variables remain available when you switch pages.
+All chats in a DSH project share the notebook list, active page, saved cells and run history. Switching, closing, renaming or deleting a page affects the other chats in that project. On first use, pages from older chats are merged and duplicate names are numbered. Chats outside a project stay separate.
+
+- **Create a file** with **+ New**. Enter a name in the dialog. The extension `.ipynb` is added automatically. Browse folders, click a breadcrumb to go back, or select **Enter folder path** to type a project-relative directory. Check the preview and click **Create**. Missing directories are created. Existing files are protected. The initial scratch page and older pages still work without creating project files.
+- **Save edits** or run a cell to update the local file. If another chat changes the same cell, compare the saved version and choose whether to keep your draft. If the file changes outside DSH or disappears, writes pause. Export your edits separately. Renaming or deleting a page leaves the files on disk untouched.
+- **Continue in a new chat** by opening **Notebook**. Ask the agent to list, switch or edit project notebooks. Click or focus a cell before sending a message. Smart sync includes its number, type, saved source and output excerpts. Compact includes only its identity and status. The agent sees a warning about unsaved edits. Draft text stays in the tab.
+- **Tool descriptions and new notebook context** are available only while the notebook panel is visible in that chat. Hiding it pauses delivery. Previous messages remain in the conversation. With sync off, you can still use tools and manually quote cells.
+
+Pages on one server share a kernel within a conversation. Each chat has its own kernel by default. To recreate variables behind saved results, rerun the relevant cells or attach to the existing kernel.
 
 | Task | How |
 | --- | --- |
 | Edit and run | `Shift+Enter` runs and exits editing. `Ctrl/Cmd+Enter` runs in place. `Ctrl/Cmd+S` saves. **Run all** saves drafts on the current page first. |
 | Review agent edits | Agent runs appear as cells. Click **Changed** to compare lines, then **Keep** or **Undo** the edit. |
-| Manage pages | Click the page name to switch or reopen a notebook. Use **⋯** to rename, close or delete it. Open up to 12 pages per conversation. |
+| Manage pages | Click the page name to switch or reopen a notebook. Use **⋯** to rename, close or delete it. Open up to 12 pages per project. |
 | Open and save | ↑ imports and ↓ exports `.ipynb` files. Click the folder at the bottom to select a remote project, open a copy or save now. |
 | Control context | Click **Context sync** to preview or remove queued items. Smart includes code and output excerpts. Compact sends status and errors. Off stops automatic updates. |
 | Quote a cell | Click the quotation marks to include saved code or Markdown. Save drafts first. Use **Quote output** or **Quote error** below a result to include that run. |
@@ -103,7 +110,7 @@ Try “List connected Jupyter servers”, then “Run `pwd` and `nvidia-smi` on 
 
 ### Jupyter Manager
 
-In the left sidebar, find notebooks by server, project or conversation. Click a name to preview code and output, or return to the original chat to edit. Runs started here use saved code and exclude drafts.
+In the left sidebar, find notebooks by server, project or conversation. Click a name to preview code and output, or edit in any chat in the same project. Runs started here use saved code and exclude drafts.
 
 ![Notebook tasks, run status and server kernels in Jupyter Manager](docs/images/manager-en.png)
 
@@ -115,7 +122,7 @@ Opening **Manage servers** checks for Jupyter servers running under your account
 
 - **Network** — DeepSeek Harness needs direct access to the server. The plugin provides no SSH tunnel or port forwarding.
 - **Credentials** — Connections survive restarts. Credentials added at runtime are stored in plaintext in `$DSH_HOME/jupyterlab/servers.json` (mode `0600`). Profile credentials are also plaintext.
-- **Remote saves** — The first save or run creates `DSH/projects/session-<id>/` by default. Saved edits and completed runs sync to `notebooks/`. Drafts stay local. Save a copy if the remote file changes. Deleting a panel page leaves remote files intact.
+- **Remote saves** — New project files connected to Jupyter keep a copy under `DSH/projects/workspace-<id>/notebooks/` on the server, independent of the kernel working directory. Click the folder at the bottom to see its path and sync status. Chats without a project use `DSH/projects/session-<id>/`. Save a copy if the remote file changes. Deleting a panel page leaves remote files intact.
 
 <details>
 <summary>Authentication, SSO and multiple servers</summary>
@@ -144,7 +151,7 @@ You can also configure multiple servers in the plugin entry in `$DSH_PROFILE_DIR
 | `url`, `name`, `servers` | Server URL, optional label and additional connections |
 | `token`, `password`, `username`, `cookie` | Per-server credentials. A token takes precedence over a password. |
 | `kernelName`, `autoStartKernel` | Start `python3` on first execution by default |
-| `workingDirectory` | Project path relative to the Jupyter root. Defaults to a separate folder per conversation. |
+| `workingDirectory` | Project path relative to the Jupyter root. Defaults to a separate folder per DSH project. |
 | `requestTimeoutMs`, `executeTimeoutMs` | Request and execution timeouts of `20000` and `180000` ms |
 | `maxOutputChars` | `20000` characters retained per execution |
 | `artifactDirectory` | Images and PDFs go to `$DSH_HOME/jupyterlab/artifacts` |
@@ -154,7 +161,7 @@ You can also configure multiple servers in the plugin entry in `$DSH_PROFILE_DIR
 <details>
 <summary>Agent tools and limitations</summary>
 
-The agent starts with `jupyter_status`, `jupyter_execute`, `jupyter_notebook` and `jupyter_terminal`. Ask it to add a server or manage a kernel and it can use `jupyter_status` to enable `jupyter_connect` or `jupyter_kernel` for the next step. Turning off context sync leaves tool access unchanged.
+While the panel is visible the agent starts with `jupyter_status`, `jupyter_execute`, `jupyter_notebook` and `jupyter_terminal`. Ask it to add a server or manage a kernel and it can use `jupyter_status` to enable `jupyter_connect` or `jupyter_kernel` for the next step. Use `jupyter_notebook` with `list` to see project pages, `switch` with `name` to activate one or `create` to start a new one. The agent chooses a descriptive filename and supplies the project-relative `path` itself. It follows existing notebook locations or uses `notebooks/` by default. You can specify a name or folder in your request.
 
 - Remote saves require writable Contents API access. Kernels started by DSH need a filesystem shared with the server. DSH changes the Python working directory when you switch projects. Other kernels receive the path only at startup. Attaching to an existing kernel preserves its working directory.
 - Importing or exporting `.ipynb` may drop content. The panel reports losses. HTML is sanitized and widgets render statically. LaTeX and JSON rich output, code completion and debugging are unavailable.

@@ -1127,7 +1127,7 @@ await check('a draft record from before several notebooks existed still opens', 
   const storage = installSessionStorage({
     'dshj:draft:s1': JSON.stringify({ editing: null, drafts: { c1: 'legacy draft' } }),
   })
-  const fetchState = installFetch(viewOf([cellOf()], { revision: 96 }))
+  const fetchState = installFetch(viewOf([cellOf()], { revision: 96, folders: ['reports'], root: '/project' }))
   try {
     const tree = panelTree({ sessionId: 's1', t: (key) => key })
     const node = findComponent(tree, (props) => props.cell?.id === 'c1')
@@ -1305,20 +1305,100 @@ await check('choosing another notebook asks the host to switch, once', async () 
   }
 })
 
-await check('the new-notebook button asks the host for a page, not for a name', async () => {
-  const fetchState = installFetch(viewOf([cellOf()], { revision: 96 }))
+await check('new notebook lets the user choose a project folder and filename before creating', async () => {
+  const fetchState = installFetch(viewOf([cellOf()], { revision: 96, folders: ['reports'], root: '/project' }))
   try {
     const tree = primedTree({})
     const button = byText(tree, 'newNotebook')
     assert.ok(button !== undefined, 'a session with one notebook still needs a way to start another')
     assert.equal(button.props.title, 'newNotebookHint')
     await button.props.onClick()
+    assert.equal(fetchState.calls.filter(c => c.command).length, 0)
+    const dialog = () => findAll(rerender(), 'dialog').find(d => d.props['aria-label'] === 'createTitle')
+    assert.equal(button.props['aria-haspopup'], 'dialog')
+    fieldOf(dialog(), 'fileName').props.onChange({ target: { value: 'daily' } })
+    await byText(dialog(), 'reports').props.onClick()
+    assert.equal(textOf(findAll(dialog(), 'output')[0]), 'reports/daily.ipynb')
+    await byText(dialog(), 'project').props.onClick()
+    assert.equal(textOf(findAll(dialog(), 'output')[0]), 'daily.ipynb')
+    await byText(dialog(), 'reports').props.onClick()
+    fieldOf(dialog(), 'fileName').props.onChange({ target: { value: 'daily.ipynb' } })
+    await byText(dialog(), 'createFile').props.onClick()
+    assert.equal(dialog(), undefined)
     const sent = fetchState.calls.map((call) => call.command).filter((command) => command !== null)
     assert.equal(sent.length, 1)
-    assert.equal(sent[0].action, 'newNotebook', 'the host picks the name')
+    assert.equal(sent[0].action, 'newNotebook')
+    assert.equal(sent[0].path, 'reports/daily.ipynb')
   } finally {
     fetchState.restore()
   }
+})
+
+await check('new notebook accepts nested paths, prevents traversal and does not submit while composing or cancelling', async () => {
+  const fetchState = installFetch(viewOf([], { folders: [], root: '/project' }))
+  try {
+    await byText(primedTree(), 'newNotebook').props.onClick()
+    assert.ok(textOf(rerender()).includes('emptyFolder'))
+    byText(rerender(), 'enterFolder').props.onClick()
+    const enter = (key, value) => fieldOf(rerender(), key).props.onChange({ target: { value } })
+    enter('localPath', '../outside')
+    assert.equal(byText(rerender(), 'createFile').props.disabled, true)
+    enter('localPath', '数据/报表/')
+    enter('fileName', '每周汇总')
+    assert.equal(textOf(findAll(rerender(), 'output')[0]), '数据/报表/每周汇总.ipynb')
+    fieldOf(rerender(), 'fileName').props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } })
+    findAll(rerender(), 'dialog')[0].props.onCancel({ preventDefault() {} })
+    assert.equal(findAll(rerender(), 'dialog').length, 0)
+    assert.equal(fetchState.calls.filter(c => c.command).length, 0)
+  } finally { fetchState.restore() }
+})
+
+await check('new notebook retains the chosen folder and name on collision, then accepts the corrected path', async () => {
+  const fetchState = installFetch(viewOf([], { folders: ['analysis'], root: '/project' }))
+  try {
+    await byText(primedTree(), 'newNotebook').props.onClick()
+    await byText(rerender(), 'analysis').props.onClick()
+    const original = globalThis.fetch
+    globalThis.fetch = async () => ({ json: async () => ({ error: 'File already exists. Choose another name.' }) })
+    await byText(rerender(), 'createFile').props.onClick()
+    globalThis.fetch = original
+    assert.ok(textOf(findAll(rerender(), 'dialog')[0]).includes('fileExists'))
+    assert.equal(fieldOf(rerender(), 'fileName').props.value, 'untitled')
+    fieldOf(rerender(), 'fileName').props.onChange({ target: { value: 'fixed' } })
+    assert.ok(!textOf(rerender()).includes('fileExists'))
+    fieldOf(rerender(), 'fileName').props.onKeyDown({ key: 'Enter', preventDefault() {} })
+    await tick()
+    assert.equal(fetchState.calls.find(c => c.command).command.path, 'analysis/fixed.ipynb')
+  } finally { fetchState.restore() }
+})
+
+await check('visible tab reports focused Markdown cell and releases on hide without sharing drafts', async () => {
+  const cell = cellOf({ kind: 'markdown' })
+  const view = viewOf([cell], { notebookId: 'page' })
+  const net = installFetch(view)
+  const fresh = loadBundle()
+  const render = visible => {
+    fresh.React.reset()
+    const tree = fresh.component('sidebar.right.pane.tab')({ ...panelProps, useTabInfo: () => ({ tab: { visible } }) })
+    return { tree, cleanup: () => fresh.React.effects.forEach(fn => fn?.()) }
+  }
+  try {
+    fresh.slots[0] = view
+    const hidden = render(false)
+    assert.ok(!net.calls.some(c => c.command))
+    const node = findComponent(hidden.tree, p => p.cell?.id === cell.id)
+    node.type(node.props).props.onFocusCapture()
+    fresh.slots[5] = { page: { [cell.id]: 'private draft' } }
+    const visible = render(true)
+    try {
+      const state = net.calls.find(c => c.command)?.command
+      assert.equal(state.visible, true)
+      assert.equal(state.id, cell.id)
+      assert.equal(state.dirty, true)
+      assert.ok(!JSON.stringify(state).includes('private draft'))
+    } finally { visible.cleanup() }
+    assert.equal(net.calls.at(-1).command.visible, false)
+  } finally { net.restore() }
 })
 
 await check('a switch in another window reloads this one instead of patching it', async () => {

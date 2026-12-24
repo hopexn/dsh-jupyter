@@ -110,9 +110,16 @@ async function check(label, body) {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 40))
 
+async function executeCall(ctx, input) {
+  if (!ctx.tools.setRoot) return ctx.tools.execute(input)
+  const { agent, signal, callId, name } = input
+  const calls = [{ id: callId, type: 'tool-call', name, arguments: JSON.stringify(input.arguments) }]
+  return (await ctx.tools.execute({ agent, signal, calls })).results[0].result
+}
+
 /** Call a tool through the registry, exactly as the agent loop does. */
 async function callTool(ctx, name, args, callId = name) {
-  return await ctx.tools.execute({
+  return await executeCall(ctx, {
     callId,
     name,
     arguments: args,
@@ -204,10 +211,36 @@ await check('the plugin imports no host packages', () => {
   }
 })
 
+const routes = new Map()
+class ConnectionStub extends Service {
+  constructor(ctx) {
+    super(ctx, 'connection')
+    this.fetch = { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } }
+  }
+}
+class WorkspacesStub extends Service {
+  constructor(ctx) { super(ctx, 'workspaceRegistry') }
+  list() { return [{ id: 'workspace-test', path: testHome, sessionIds: ['a', 'b'] }] }
+}
+async function setVisible(sessionId, visible, sequence = 1) {
+  const route = routes.get('/api/jupyterlab/notebook')
+  const result = await route.fetch(new Request('http://localhost' + route.path, {
+    method: 'POST', body: JSON.stringify({ action: 'presence', sessionId, instance: 'body', visible, sequence }),
+  }))
+  assert.deepEqual(await result.json(), { ok: true })
+}
 const ctx = new Context()
+ctx.plugin(ConnectionStub)
+ctx.plugin(WorkspacesStub)
 ctx.plugin(SystemPromptStub)
 ctx.plugin(ToolRuntime)
 await tick()
+if (ctx.tools.setRoot) {
+  ctx.plugin(await import('@deepseek-ai/dsh-tool-registry-native'))
+  await tick()
+}
+// Follow the host's own projection, including its scoped visibility masks.
+const toolSchemas = scope => ctx.tools.schemas?.(scope) ?? ctx.get('systemPrompt').toolProviders[0]({ scope }).schemas
 
 console.log('\nregistration')
 await check('the plugin mounts into a live runtime', async () => {
@@ -222,17 +255,35 @@ await check('management tools load independently per agent and respect other res
   const a = { id: 'a', session: { header: { id: 'a' } } }
   const b = { id: 'b', session: { header: { id: 'b' } } }
   const scopes = [a, b].map(agent => createScope(ctx, agent))
-  const names = agent => ctx.tools.schemas(agent).map(tool => tool.name).filter(name => name.startsWith('jupyter_')).sort()
+  const names = agent => toolSchemas(agent).map(tool => tool.name).filter(name => name.startsWith('jupyter_')).sort()
   const core = ['jupyter_execute', 'jupyter_notebook', 'jupyter_status', 'jupyter_terminal']
-  const load = (agent, tool) => ctx.tools.execute({
+  const load = (agent, tool) => executeCall(ctx, {
     agent, name: 'jupyter_status', arguments: { load: tool }, callId: 'load-' + tool, signal: new AbortController().signal,
   })
   try {
     for (const [i, agent] of [a, b].entries()) {
       agent.ctx = scopes[i].ctx
       await ctx.serial('agent/created', { agent })
+      assert.deepEqual(names(agent), [])
+      await setVisible(agent.id, true)
       assert.deepEqual(names(agent), core)
     }
+    const notebook = (agent, args) => executeCall(ctx, {
+      agent, name: 'jupyter_notebook', arguments: args, callId: args.action, signal: new AbortController().signal,
+    })
+    const missingPath = await notebook(a, { action: 'create' })
+    assert.equal(missingPath.isError, true)
+    assert.match(textOf(missingPath), /choose .*path yourself/i)
+    const created = await notebook(a, { action: 'create', path: 'reports/sales.ipynb' })
+    assert.notEqual(created.isError, true, textOf(created))
+    assert.match(textOf(created), /reports\/sales.ipynb/)
+    assert.match(textOf(await notebook(b, { action: 'list' })), /sales/)
+    await notebook(b, { action: 'switch', name: 'main' })
+    await notebook(b, { action: 'switch', name: 'sales' })
+    const added = await notebook(b, { action: 'add', source: 'print(431)' })
+    assert.notEqual(added.isError, true, textOf(added))
+    assert.match(textOf(await notebook(a, { action: 'read' })), /print\(431\)/)
+    assert.match(readFileSync(path.join(testHome, 'reports/sales.ipynb'), 'utf8'), /print\(431\)/)
     for (const tool of ['kernel', 'kernel', 'connect']) {
       const result = await load(a, tool)
       assert.notEqual(result.isError, true, textOf(result))
@@ -240,11 +291,14 @@ await check('management tools load independently per agent and respect other res
       if (tool === 'kernel') assert.ok(!names(a).includes('jupyter_connect'))
       assert.deepEqual(names(b), core)
     }
-    const listed = await ctx.tools.execute({
+    const listed = await executeCall(ctx, {
       agent: a, name: 'jupyter_kernel', arguments: { action: 'list' }, callId: 'list-loaded', signal: new AbortController().signal,
     })
     assert.notEqual(listed.isError, true, textOf(listed))
     assert.match(textOf(listed), /kernel\(s\) running/)
+    await setVisible('a', false, 2)
+    assert.deepEqual(names(a), [])
+    assert.deepEqual(names(b), core)
     b.ctx.get('tools').restrict({ deny: ['jupyter_kernel'] })
     assert.equal((await load(b, 'kernel')).isError, true)
     assert.deepEqual(names(b), core)
@@ -278,7 +332,7 @@ await check('terminal tool validates its action and resolves the requested serve
   } finally { await run({ action: 'close', name }) }
 })
 await check('the execute tool exposes its parameters and hides its timeout budget', () => {
-  const schemas = ctx.tools.schemas()
+  const schemas = toolSchemas()
   const schema = schemas.find((entry) => entry.name === 'jupyter_execute')
   assert.notEqual(schema, undefined, 'jupyter_execute missing from the model-facing schema list')
   assert.equal(schema.parameters.type, 'object')
@@ -287,11 +341,11 @@ await check('the execute tool exposes its parameters and hides its timeout budge
   assert.equal(schema.timeoutMs, undefined, 'timeoutMs must not be sent to the model')
 })
 await check('the kernel tool constrains its action to the supported set', () => {
-  const schema = ctx.tools.schemas().find((entry) => entry.name === 'jupyter_kernel')
+  const schema = toolSchemas().find((entry) => entry.name === 'jupyter_kernel')
   assert.deepEqual(schema.parameters.properties.action.enum, ['list', 'start', 'restart', 'interrupt', 'shutdown', 'attach'])
 })
 await check('the connect tool exposes the name and proxy-cookie parameters', () => {
-  const schema = ctx.tools.schemas().find((entry) => entry.name === 'jupyter_connect')
+  const schema = toolSchemas().find((entry) => entry.name === 'jupyter_connect')
   assert.notEqual(schema, undefined, 'jupyter_connect missing from the model-facing schema list')
   assert.equal(schema.parameters.properties.cookie.type, 'string', 'jupyter_connect.cookie is not documented')
   assert.ok(!(schema.parameters.required ?? []).includes('cookie'), 'jupyter_connect.cookie must be optional')
@@ -299,7 +353,7 @@ await check('the connect tool exposes the name and proxy-cookie parameters', () 
   assert.ok(!(schema.parameters.required ?? []).includes('name'), 'jupyter_connect.name must be optional')
 })
 await check('the execute and kernel tools expose an optional server argument', () => {
-  const schemas = ctx.tools.schemas()
+  const schemas = toolSchemas()
   for (const name of ['jupyter_execute', 'jupyter_kernel']) {
     const schema = schemas.find((entry) => entry.name === name)
     assert.notEqual(schema, undefined, `${name} missing from the model-facing schema list`)
@@ -307,18 +361,16 @@ await check('the execute and kernel tools expose an optional server argument', (
     assert.ok(!(schema.parameters.required ?? []).includes('server'), `${name}.server must be optional`)
   }
 })
-await check('the notebook tool publishes six actions including variable inspection', () => {
-  const schema = ctx.tools.schemas().find((entry) => entry.name === 'jupyter_notebook')
-  assert.deepEqual(schema.parameters.properties.action.enum, ['read', 'add', 'update', 'delete', 'run', 'variables'])
+await check('the notebook tool publishes workspace and cell actions', () => {
+  const schema = toolSchemas().find((entry) => entry.name === 'jupyter_notebook')
+  assert.deepEqual(schema.parameters.properties.action.enum, ['read', 'add', 'update', 'delete', 'run', 'variables', 'list', 'switch', 'create'])
+  assert.match(schema.parameters.properties.path.description, /choose the folder and descriptive filename yourself/i)
   assert.equal(schema.parameters.properties.name.type, 'string')
   assert.equal(schema.parameters.properties.preview.type, 'boolean')
   assert.deepEqual(schema.parameters.required, ['action'])
 })
-await check('the plugin contributed system-prompt guidance', () => {
-  const prompt = ctx.get('systemPrompt')
-  assert.equal(prompt.sections.length, 1, 'expected exactly one prompt section')
-  assert.equal(prompt.sections[0].name, 'tool:jupyter')
-  assert.match(prompt.sections[0].text(), /jupyter_execute/)
+await check('there is no global Jupyter system prompt', () => {
+  assert.equal(ctx.get('systemPrompt').sections.length, 0)
 })
 
 console.log('\ntool calls through the registry')
@@ -480,6 +532,10 @@ await check('a bad token surfaces as a readable authentication failure', async (
   bad.plugin(SystemPromptStub)
   bad.plugin(ToolRuntime)
   await tick()
+  if (bad.tools.setRoot) {
+    bad.plugin(await import('@deepseek-ai/dsh-tool-registry-native'))
+    await tick()
+  }
   bad.plugin(
     { apply: plugin.apply, name: plugin.name, Config: plugin.Config, inject: plugin.inject },
     { url: URL_UNDER_TEST, token: 'wrong-token' },

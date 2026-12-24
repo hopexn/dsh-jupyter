@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 
 import {
-  NotebookActivity,
+  NotebookActivity, PanelPresence,
   boundSummary,
   messageForNotes,
   registerContextInjection,
@@ -496,6 +496,43 @@ async function step(handler, { sessionId = 'session-a', step: index = 2, aborted
   const base = decision ?? { kind: 'enter', messages: [{ role: 'user', content: [{ type: 'text', text: 'why?' }] }] }
   return await handler(payload, async () => base)
 }
+
+await check('visibility gates both notes and turn guidance, with live selection scoped to its page and session', async () => {
+  const activity = new NotebookActivity()
+  const presence = new PanelPresence()
+  const { ctx, handlerFor } = captureContext()
+  const page = { id: 'one', name: 'report' }
+  const notebooks = { contextPage: () => page, focusedCell: (_, id) => ({ id, index: 2, source: 'focus()' }) }
+  registerContextInjection(ctx, { activity, notebooks, presence, guidance: 'jupyter_execute' })
+  const handler = handlerFor('agent/pre-step')
+  const turn = () => step(handler, { step: 1 })
+  activity.record('session-a', edit)
+  const update = (sequence, visible) => presence.update('session-a', {
+    instance: 'tab', sequence, visible, notebookId: 'one', id: 'cell-id',
+  })
+  try {
+    assert.equal((await turn()).messages.length, 1)
+    assert.equal(activity.pending('session-a'), 1)
+    update(1, true)
+    assert.equal((await step(handler, { step: 1, sessionId: 'b' })).messages.length, 1)
+    const first = await turn()
+    assert.equal(first.messages.length, 3)
+    assert.match(first.messages[1].content[0].text, /jupyter_execute/)
+    assert.match(first.messages[1].content[0].text, /cell-id.*focus/)
+    assert.equal((await step(handler)).messages.length, 1)
+    page.mode = 'compact'
+    assert.doesNotMatch(JSON.stringify(await turn()), /focus/)
+    assert.match(JSON.stringify(await turn()), /cell-id/)
+    page.mode = 'off'
+    assert.doesNotMatch(JSON.stringify(await turn()), /focus|report/)
+    page.mode = 'smart'
+    page.id = 'other'
+    assert.doesNotMatch(JSON.stringify(await turn()), /focus/)
+    update(3, false)
+    update(2, true)
+    assert.equal((await turn()).messages.length, 1)
+  } finally { presence.dispose() }
+})
 
 await check('a pending note rides with the next step, once', async () => {
   const activity = new NotebookActivity()
