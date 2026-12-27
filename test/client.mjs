@@ -107,6 +107,7 @@ function makeReact(slots) {
       return { type, props: { ...(props ?? {}), children: children.length <= 1 ? children[0] : children } }
     },
     useRef: (initial) => ({ current: initial ?? null }),
+    useId: () => ':test:',
     useEffect: (fn) => { effects.push(fn()) },
     // The real component tree bails out of re-rendering on equal props; here the memo wrapper is
     // transparent, so the render paths stay directly callable from the tests.
@@ -135,9 +136,9 @@ function loadBundle(ui) {
   let registration
   globalThis.window = { __ModuleLoader__: { load: (spec) => { registration = spec } } }
   // Exercise internal components without exporting them from the installed bundle.
-  let analyze, grid
+  let analyze, grid, profile
   // eslint-disable-next-line no-eval
-  eval(source.replace('return { inject, apply }', 'analyze = analyzeDependencies; grid = DataGrid; return { inject, apply }'))
+  eval(source.replace('return { inject, apply }', 'analyze = analyzeDependencies; grid = DataGrid; profile = DataProfile; return { inject, apply }'))
   const slots = []
   const React = makeReact(slots)
   const bundle = registration.factory((name) => {
@@ -162,7 +163,7 @@ function loadBundle(ui) {
   }
   bundle.apply(ctx)
   const component = (name) => registered.slots.find((entry) => entry.spec.name === name)?.Component
-  return { registration, bundle, registered, opened, React, slots, head, component, ctx, analyze, grid }
+  return { registration, bundle, registered, opened, React, slots, head, component, ctx, analyze, grid, profile }
 }
 
 /** A view payload shaped exactly like the host's. */
@@ -322,6 +323,9 @@ await check('it registers both dictionaries with every key the UI asks for', () 
     'gridReload', 'gridCopy', 'gridExpand', 'gridShrink', 'gridFilter', 'gridColumn', 'gridApply', 'gridClear',
     'gridAsc', 'gridDesc', 'gridUnsort', 'gridReset', 'gridIndex', 'gridRows', 'gridCols', 'gridPrev', 'gridNext',
     'gridLeft', 'gridRight', 'gridEmpty', 'gridNull', 'gridCopyFail', 'gridLoading', 'gridShort',
+    'profileTitle', 'profileOverview', 'profilePairs', 'profileCompare', 'profileAll', 'profileLoading',
+    'profileRows', 'profileSample', 'profileUnfiltered', 'profileMissing', 'profileUnique', 'profileOutliers',
+    'profileTop', 'profileHelp', 'profilePairHelp', 'profileOversize', 'profileNoData', 'profileNone',
     'chooseKernel', 'sharedKernel', 'kernelGone', 'kernelLoading', 'kernelEmpty', 'kernelScope', 'kernelAttach',
     'kernelDetach', 'kernelHelp', 'kernelDetachHelp', 'kernelRestartHelp', 'kernelActive', 'kernelWait',
     // Several servers in one session: the picker, the connection list, and the form.
@@ -856,8 +860,9 @@ await check('the badge opens the list of what will be sent, not just a number', 
   page.React.reset()
   page.slots.length = 0
   page.slots[0] = viewOf([cellOf()], {
-    pendingNotes: 2,
-    notes: [{ key: 'a', summary: 'Edited cell 1 (code)' }, { key: 'b', summary: 'Ran cell 2 (code)' }],
+    pendingNotes: 3,
+    notes: [{ key: 'a', summary: 'Edited cell 1 (code)' }, { key: 'b', summary: 'Ran cell 2 (code)' },
+      { key: 'c', type: 'run-end', index: 2, status: 'cancelled' }],
   })
   const tree = Notebook({ sessionId: 's-notes', t: (key) => key })
   const badge = flatten(tree).find((node) => node.props?.className === 'dshj-sync')
@@ -872,6 +877,7 @@ await check('the badge opens the list of what will be sent, not just a number', 
   assert.match(textOf(panel), /syncHelp/)
   assert.match(textOf(panel), /Edited cell 1 \(code\)/)
   assert.match(textOf(panel), /Ran cell 2 \(code\)/)
+  assert.match(textOf(panel), /#3 · runCancelled/)
 })
 
 await check('an agent-created cell is marked, a user cell is not', () => {
@@ -1539,6 +1545,179 @@ await check('a remote conflict offers only a copy and targets the visible projec
   } finally { fake.restore() }
 })
 
+// Keep the file pane mounted across clicks, with refs and effects independent of the parent.
+function projectBrowser(respond, kernel, ui) {
+  const { document, window, fetch } = globalThis
+  const { React, slots, component } = loadBundle(ui)
+  Object.assign(globalThis, { document, window })
+  const remote = { root: 'work/analysis', server: 'https://example.test', status: 'local' }
+  const view = viewOf([cellOf()], { notebookId: 'page1', server: remote.server, remote, kernel })
+  const calls = []
+  globalThis.fetch = async (_url, options) => {
+    const cmd = options?.body ? JSON.parse(options.body) : null
+    if (cmd) calls.push(cmd)
+    return { json: () => cmd?.action === 'projectFiles' ? respond(cmd) : view }
+  }
+  slots[0] = view
+  const panel = () => {
+    React.reset()
+    return component('sidebar.right.pane.tab')(panelProps)
+  }
+  flatten(panel()).find(node => node.props?.className === 'dshj-project').props.onClick()
+  const files = findComponent(panel(), props => 'canRead' in props)
+  const hooks = makeReact([])
+  const refs = []
+  let i, cleanup
+  React.useState = hooks.useState
+  React.useRef = initial => refs[i++] ??= { current: initial }
+  React.useEffect = fn => { cleanup ??= fn() }
+  const render = () => {
+    hooks.reset()
+    i = 0
+    return files.type(files.props)
+  }
+  render()
+  return { render, calls, close() { cleanup?.(); globalThis.fetch = fetch } }
+}
+
+await check('project files browse by relative path, preview inert text and insert only quoted Python without running', async () => {
+  const name = 'Café "run".tsv'
+  const browser = projectBrowser(({ mode, path }) => {
+    if (mode === 'preview') return { text: '<script>preview only</script>', truncated: true }
+    return { entries: path ? [{ name, type: 'file', size: 140 }] : [{ name: 'raw', type: 'directory' }] }
+  }, { name: 'python3' })
+  const { calls, render } = browser
+  try {
+    await tick()
+    const target = { notebookId: 'page1', sessionId: 's1', server: 'https://example.test' }
+    const root = 'work/analysis'
+    assert.deepEqual(calls, [{ action: 'projectFiles', mode: 'list', path: '', root, ...target }])
+    await chartButton(render(), 'raw').props.onClick()
+    assert.equal(calls.at(-1).path, 'raw')
+    await chartButton(render(), 'filePreview · ' + name).props.onClick()
+    assert.equal(calls.at(-1).path, 'raw/' + name)
+    assert.equal(textOf(findAll(render(), 'pre')[0]), '<script>preview only</script>')
+    assert.equal(findAll(render(), 'script').length, 0)
+    assert.match(textOf(render()), /fileShort/)
+    chartButton(render(), 'fileBack').props.onClick()
+    await chartButton(render(), 'fileUp').props.onClick()
+    assert.equal(calls.at(-1).path, '')
+    await chartButton(render(), 'raw').props.onClick()
+    const row = flatten(render()).find(n => n.props?.onContextMenu)
+    row.props.onContextMenu({ preventDefault() {} })
+    assert.equal(findAll(render(), 'pre').length, 0)
+    await byText(render(), 'fileRead').props.onClick()
+    assert.deepEqual(calls.filter(c => c.action !== 'projectFiles'), [{
+      action: 'addCell', kind: 'code', projectRoot: root, ...target,
+      source: 'import pandas as pd\ndf = pd.read_csv("raw/Café \\"run\\".tsv", sep="\\t")\ndf.head()',
+    }])
+    assert.ok(!JSON.stringify(calls).includes('preview only'))
+  } finally { browser.close() }
+})
+
+await check('project files open notebooks as copies and hide Python insertion for shared or non-Python kernels', async () => {
+  for (const kernel of [{ name: 'python3', shared: true }, { name: 'ir' }]) {
+    const browser = projectBrowser(() => ({ entries: [
+      { name: 'old.ipynb', type: 'notebook' }, { name: 'big.csv', type: 'file', size: 8 * 1024 * 1024 + 1 },
+    ] }), kernel)
+    const { calls, render } = browser
+    try {
+      await tick()
+      chartButton(render(), 'filePreview · big.csv').props.onClick()
+      assert.equal(calls.length, 1)
+      assert.equal(byText(render(), 'fileDownload').props.disabled, true)
+      assert.equal(byText(render(), 'fileRead'), undefined)
+      chartButton(render(), 'fileBack').props.onClick()
+      await chartButton(render(), 'openRemote · old.ipynb').props.onClick()
+      assert.equal(calls.at(-1).action, 'openRemote')
+      assert.equal(calls.at(-1).path, 'work/analysis/old.ipynb')
+    } finally { browser.close() }
+  }
+})
+
+await check('project upload enforces limits, sends binary data only on upload, refreshes and downloads original bytes', async () => {
+  const browser = projectBrowser(({ mode }) => mode === 'list'
+    ? { entries: [{ name: 'bytes.bin', type: 'file' }] }
+    : mode === 'download' ? { content: 'AP8B' } : { ok: true })
+  const { calls, render } = browser
+  const create = document.createElement
+  try {
+    await tick()
+    const upload = file => fieldOf(render(), 'fileUpload').props.onChange({ target: { files: [file] } })
+    await upload({ name: 'file.dat', size: 8 * 1024 * 1024 + 1 })
+    assert.match(textOf(render()), /fileLimit/)
+    await upload({ name: 'test.IPYNB', size: 32 })
+    assert.match(textOf(render()), /fileNotebooks/)
+    assert.equal(calls.length, 1)
+    await upload({ name: 'bytes.bin', size: 3, arrayBuffer: async () => Uint8Array.of(0, 255, 1).buffer })
+    assert.deepEqual(calls.map(c => c.mode), ['list', 'upload', 'list'])
+    assert.equal(calls[1].content, 'AP8B')
+    assert.equal(calls[1].path, 'bytes.bin')
+    assert.equal(calls[2].content, undefined)
+    let download
+    document.createElement = () => ({ click() { download = this } })
+    chartButton(render(), 'fileActions · bytes.bin').props.onClick()
+    await byText(render(), 'fileDownload').props.onClick()
+    assert.equal(calls.at(-1).mode, 'download')
+    assert.equal(download.download, 'bytes.bin')
+    assert.match(download.href, /^blob:/)
+  } finally { document.createElement = create; browser.close() }
+})
+
+await check('an upload cannot target the previous folder during navigation', async () => {
+  let release
+  const browser = projectBrowser(({ path }) => path === ''
+    ? { entries: [{ name: 'raw', type: 'directory' }] }
+    : new Promise(resolve => { release = resolve }))
+  try {
+    const { render, calls } = browser
+    await tick()
+    const navigating = chartButton(render(), 'raw').props.onClick()
+    const input = fieldOf(render(), 'fileUpload')
+    assert.equal(input.props.disabled, true)
+    let read = false
+    await input.props.onChange({ target: { files: [{ name: 'x', size: 1, arrayBuffer() { read = true } }] } })
+    assert.equal(read, false)
+    assert.deepEqual(calls.map(c => c.mode), ['list', 'list'])
+    release({ entries: [] })
+    await navigating
+    assert.equal(fieldOf(render(), 'fileUpload').props.disabled, false)
+  } finally { browser.close() }
+})
+
+await check('closing project files during local file reading prevents a late upload', async () => {
+  const browser = projectBrowser(() => ({ entries: [], missing: true }))
+  try {
+    await tick()
+    assert.match(textOf(browser.render()), /fileMissing/)
+    let release
+    const file = { name: 'report.csv', size: 2, arrayBuffer: () => new Promise(resolve => { release = resolve }) }
+    const upload = fieldOf(browser.render(), 'fileUpload').props.onChange({ target: { files: [file] } })
+    browser.close()
+    release(Uint8Array.of(1, 2).buffer)
+    await upload
+    assert.deepEqual(browser.calls.map(c => c.mode), ['list'])
+  } finally { browser.close() }
+})
+
+await check('returning to files invalidates the old preview even if a new preview finishes first', async () => {
+  let release
+  const browser = projectBrowser(({ mode, path }) => {
+    if (mode === 'list') return { entries: ['first', 'second'].map(name => ({ name, type: 'file', size: null })) }
+    return path === 'first' ? new Promise(resolve => { release = resolve }) : { text: 'second file' }
+  })
+  try {
+    const { render } = browser
+    await tick()
+    const first = chartButton(render(), 'filePreview · first').props.onClick()
+    chartButton(render(), 'fileBack').props.onClick()
+    await chartButton(render(), 'filePreview · second').props.onClick()
+    release({ text: 'stale content' })
+    await first
+    assert.equal(textOf(findAll(render(), 'pre')[0]), 'second file')
+  } finally { browser.close() }
+})
+
 await check('the notebook manager targets the displayed page and asks twice before deletion', async () => {
   const extra = { notebook: 'main', notebookId: 'page1', notebooks: ['main'], closedNotebooks: ['old'] }
   const fetchState = installFetch(viewOf([cellOf()], { revision: 99, ...extra }))
@@ -1672,12 +1851,105 @@ await check('dependencies include unsaved drafts and let the user jump without s
   } finally { network.restore() }
 })
 
+await check('dependency review preselects the transitive chain, keeps unrelated drafts local and allows deselection', async () => {
+  const cells = [
+    cellOf({ source: 'x = 1' }), cellOf({ id: 'c2', source: 'note = 1' }),
+    cellOf({ id: 'c3', source: 'y = x + 1' }), cellOf({ id: 'c4', kind: 'markdown', source: '# Intro' }),
+    cellOf({ id: 'c5', source: 'print(y)' }), cellOf({ id: 'c6', source: '  ' }),
+  ]
+  const network = installFetch(viewOf(cells, inspectorPage))
+  try {
+    const tree = primedTree({ ...inspectorPage, cells })
+    page.slots[5] = { page1: { c1: 'x = 2', c2: 'private draft' } }
+    toolButton(tree, 'deps').props.onClick()
+    const deps = findComponent(rerender(), p => p.analysis)
+    byText(deps.type(deps.props), 'runAffected').props.onClick()
+    const modal = findComponent(rerender(), p => p.plan)
+    assert.deepEqual(modal.props.plan.affected, ['c1', 'c3', 'c5'])
+    assert.equal(network.calls.some(c => c.command), false)
+    await tick()
+    page.slots.length = 0
+    const render = () => { page.React.reset(); return modal.type(modal.props) }
+    const inputs = () => findAll(render(), 'input')
+    assert.deepEqual(inputs().map(item => item.props.checked), [true, false, true, true, true])
+    inputs()[3].props.onChange()
+    await byText(render(), 'runSelected · 2').props.onClick()
+    const cmd = network.calls.find(c => c.command)?.command
+    assert.deepEqual(cmd, {
+      action: 'runPlan', sessionId: 's1', notebookId: 'page1', revision: 99, server: inspectorPage.server,
+      ids: ['c1', 'c3'], stopOnError: true, drafts: [{ id: 'c1', base: 'x = 1', source: 'x = 2' }],
+    })
+  } finally { network.restore() }
+})
+
+await check('range presets include the focused cell, reject empty or stale submissions and let users continue on error', async () => {
+  const cells = ['a', 'b', 'c'].map(id => cellOf({ id }))
+  const network = installFetch(viewOf(cells, inspectorPage))
+  try {
+    const tree = primedTree({ ...inspectorPage, cells })
+    findComponent(tree, p => p.cell?.id === 'b').props.focusCell('b', true)
+    chartButton(rerender(), 'runPlan').props.onClick()
+    const modal = findComponent(rerender(), p => p.plan)
+    const original = page.slots[0]
+    page.slots[0] = { ...original, remote: { server: inspectorPage.server, root: 'changed' } }
+    assert.equal(findComponent(rerender(), p => p.plan).props.stale, true)
+    page.slots[0] = original
+    page.slots[0] = { ...page.slots[0], revision: page.slots[0].revision + 1 }
+    assert.equal(findComponent(rerender(), p => p.plan).props.stale, true)
+    await tick()
+    page.slots.length = 0
+    const render = (stale = false) => { page.React.reset(); return modal.type({ ...modal.props, stale }) }
+    const checks = () => findAll(render(), 'input').map(item => item.props.checked)
+    byText(render(), 'planThrough #2').props.onClick()
+    assert.deepEqual(checks(), [true, true, false, true])
+    byText(render(), 'planNone').props.onClick()
+    assert.equal(byText(render(), 'runSelected · 0').props.disabled, true)
+    byText(render(), 'planFrom #2').props.onClick()
+    assert.deepEqual(checks(), [false, true, true, true])
+    assert.equal(byText(render(true), 'runSelected · 2').props.disabled, true)
+    findAll(render(), 'input').at(-1).props.onChange()
+    await byText(render(), 'runSelected · 2').props.onClick()
+    const cmd = network.calls.find(c => c.command).command
+    assert.equal(cmd.stopOnError, false)
+    assert.deepEqual(cmd.ids, ['b', 'c'])
+  } finally { network.restore() }
+})
+
+await check('queue distinguishes skip, stop after this cell, and cancellation of a submitted cell', async () => {
+  const cells = [cellOf({ id: 'a', status: 'running', phase: 'executing' }),
+    cellOf({ id: 'b', status: 'running', phase: 'queued', canCancel: true, rev: 17 }),
+    cellOf({ id: 'c' })]
+  const batch = { id: 'job', ids: ['a', 'c'], index: 0 }
+  const network = installFetch(viewOf(cells, inspectorPage))
+  try {
+    const tree = primedTree({ ...inspectorPage, cells, batch, runningAll: true })
+    const item = findComponent(tree, p => p.cell?.id === 'b')
+    const cancel = byText(item.type(item.props), 'cancelQueued')
+    const queue = findComponent(tree, p => p.batch === batch)
+    await tick()
+    page.slots.length = 0
+    const render = () => { page.React.reset(); return queue.type(queue.props) }
+    byText(render(), 'runQueue · 1 / 2').props.onClick()
+    const open = render()
+    assert.equal(chartButton(open, 'skipRunCell #1'), undefined)
+    await chartButton(open, 'skipRunCell #3').props.onClick()
+    await byText(open, 'stopAfter').props.onClick()
+    await cancel.props.onClick()
+    const target = { sessionId: 's1', notebookId: 'page1' }
+    assert.deepEqual(network.calls.flatMap(c => c.command || []), [
+      { ...target, action: 'skipRunCell', id: 'c', batchId: 'job' },
+      { ...target, action: 'stopRunAll', batchId: 'job' },
+      { ...target, action: 'cancelQueued', id: 'b', ifRevision: 17 },
+    ])
+  } finally { network.restore() }
+})
+
 console.log('\nDataFrame table')
 
 // Keep the grid's effects keyed like React so only a changed page request runs a probe.
-function gridHarness(inspect) {
+function gridHarness(inspect, profileProps, ui) {
   const { document, window } = globalThis
-  const { React, grid } = loadBundle()
+  const { React, grid, profile } = loadBundle(ui)
   Object.assign(globalThis, { document, window })
   const effects = []
   let i
@@ -1691,6 +1963,7 @@ function gridHarness(inspect) {
   return (name = 'df') => {
     i = 0
     React.reset()
+    if (profileProps) return profile({ name, t: key => key, inspect, close() {}, ...profileProps })
     return grid({ name, t: key => key, inspect, onBack() {} })
   }
 }
@@ -1831,6 +2104,134 @@ await check('grid copies only this page as TSV and guards formula-like text in h
     if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor)
     else delete globalThis.navigator
   }
+})
+
+const profileSample = (extra = {}) => {
+  const column = { name: 'rate', position: 1, dtype: 'float64', missing: 1, unique: 4, nonfinite: 0, unsupported: 0,
+    numeric: { count: 5, min: 0, q1: 1, median: 1, q3: 2, max: 10, mean: 2.8, outliers: 1, bins: [1,2,1,0,0,0,0,0,0,1] } }
+  const category = { ...column, position: 3, name: 'city', dtype: 'object', numeric: undefined, unique: 2, top: [['<script>', 4], ['', 1]] }
+  return { status: 'ok', profile: { shape: [6, 3], rows: 6, columnFrom: 1,
+    columns: [column, { ...column, position: 2 }, category], correlations: [{ a: 1, b: 2, n: 4, r: -0.875 }], ...extra } }
+}
+
+await check('data quality opens on demand and closing it preserves the filtered table without another query', async () => {
+  const calls = []
+  const grid = gridHarness(async params => { calls.push(params); return sampleTable() })
+  grid()
+  await tick()
+  findAll(grid(), 'input')[0].props.onChange({ target: { value: 'Paris' } })
+  findAll(grid(), 'form')[0].props.onSubmit({ preventDefault() {} })
+  grid()
+  await tick()
+  const profile = () => findComponent(grid(), props => 'filtered' in props)
+  assert.equal(profile(), undefined)
+  byText(grid(), 'profileTitle').props.onClick()
+  assert.equal(profile().props.name, 'df')
+  assert.equal(profile().props.filtered, true)
+  profile().props.close()
+  assert.equal(profile(), undefined)
+  assert.equal(findAll(grid(), 'input')[0].props.value, 'Paris')
+  assert.deepEqual(calls.map(c => c.mode), ['table', 'table'])
+})
+
+await check('profile shows counts, distributions, pair sizes and literal categories without extra probes', async () => {
+  const calls = []
+  let closed = false
+  const render = gridHarness(async query => { calls.push(query); return profileSample() },
+    { filtered: true, close() { closed = true } })
+  assert.match(textOf(render()), /profileLoading/)
+  await tick()
+  const tree = render()
+  assert.deepEqual(calls, [{ mode: 'profile', name: 'df', columnFrom: 1, columnCount: 10 }])
+  assert.match(textOf(tree), /profileUnfiltered/)
+  assert.equal(findAll(tree, 'details').length, 3)
+  assert.match(textOf(findAll(tree, 'summary')[0]), /profileMissing16.67%profileUnique4profileOutliers1/)
+  assert.match(textOf(tree), /profileMedian1/)
+  assert.match(textOf(tree), /profileRange-0.5 – 3.5/)
+  assert.match(textOf(tree), /profileTop<script>4profileBlank1/)
+  assert.equal(findAll(tree, 'script').length, 0)
+  byText(tree, 'profilePairs').props.onClick()
+  assert.match(textOf(render()), /#1 rate#2 rate-0.875n = 4/)
+  assert.equal(calls.length, 1)
+  render().props.onCancel({ preventDefault() {} })
+  assert.ok(closed)
+})
+
+await check('profile labels rounded int64 ranges honestly and avoids reporting unknown data as complete', async () => {
+  const { columns: [x, y] } = profileSample().profile
+  const large = 2 ** 62
+  const render = gridHarness(async () => profileSample({ columns: [
+    { ...x, numeric: { ...x.numeric, min: large, max: large + 1 } },
+    { ...y, missing: 0, unsupported: 6, unique: null, numeric: undefined },
+  ] }), {})
+  render()
+  await tick()
+  const tree = render()
+  assert.match(textOf(tree), /profilePrecision/)
+  assert.doesNotMatch(textOf(tree), /\[461168/)
+  assert.match(textOf(findAll(tree, 'summary')[1]), /profileMissing—profileUnique—profileUnsupported6/)
+})
+
+await check('profile uses real column offsets, remembers a comparison across pages and resets on a changed frame', async () => {
+  const calls = []
+  const render = gridHarness(async params => {
+    calls.push(params)
+    if (params.columnCount > 2) return { status: 'limit' }
+    if (params.columnFrom > 3) return { status: 'changed' }
+    const { columns } = profileSample().profile
+    const first = params.columnFrom === 1
+    return profileSample({ shape: [25000, 6], rows: 10000, columnFrom: params.columnFrom,
+      columns: first ? columns.slice(0, 2) : [{ ...columns[0], name: 'later', position: 3 }],
+      comparison: params.compareColumn && { name: 'rate', position: params.compareColumn },
+      correlations: [{ a: 1, b: first ? 2 : 3, r: null, n: 1 }] })
+  }, {})
+  const next = async button => { button.props.onClick(); render(); await tick() }
+  render()
+  await tick()
+  assert.deepEqual(calls.map(c => c.columnCount), [10, 5, 2])
+  assert.match(textOf(render()), /profileSample 10000 \/ 25000/)
+  await next(byText(render(), 'profilePairs'))
+  // A native click on the picker also installs its focus listeners.
+  const add = document.addEventListener
+  const remove = document.removeEventListener
+  document.addEventListener = document.removeEventListener = () => {}
+  try {
+    await next(chartButton(render(), 'profileCompare · profileAll'))
+    await next(byText(render(), '#1 rate'))
+    assert.equal(calls.at(-1).compareColumn, 1)
+  } finally { document.addEventListener = add; document.removeEventListener = remove }
+  await next(chartButton(render(), 'gridRight'))
+  assert.deepEqual(calls.at(-1), { mode: 'profile', name: 'df', columnFrom: 3, columnCount: 2, compareColumn: 1 })
+  assert.match(textOf(render()), /#1 rate#3 later—n = 1/)
+  await next(chartButton(render(), 'gridLeft'))
+  assert.equal(calls.at(-1).columnFrom, 1)
+  await next(chartButton(render(), 'gridRight'))
+  await next(chartButton(render(), 'gridRight'))
+  assert.equal(calls.at(-1).columnFrom, 4)
+  assert.match(textOf(render()), /varsChanged/)
+  await next(byText(render(), 'profileReset'))
+  assert.equal(calls.at(-1).compareColumn, undefined)
+  assert.equal(calls.at(-1).columnFrom, 1)
+})
+
+await check('profiles discard late replies and distinguish empty, oversized and busy frames', async () => {
+  let release
+  const render = gridHarness(async ({ name }) => {
+    if (name === 'first') return new Promise(resolve => { release = resolve })
+    if (name === 'empty') return profileSample({ shape: [0, 0], rows: 0, columns: [], correlations: [] })
+    if (name === 'blank') return profileSample({ shape: [0, 3], rows: 0 })
+    return { status: name }
+  }, {})
+  render('first')
+  for (const [name, message] of [['empty', 'profileNone'], ['blank', 'profileNoData'], ['too_large', 'profileOversize'], ['busy', 'varsBusy']]) {
+    render(name)
+    await tick()
+    assert.ok(textOf(render(name)).includes(message))
+  }
+  release(profileSample())
+  await tick()
+  assert.match(textOf(render('busy')), /varsBusy/)
+  assert.equal(findAll(render('busy'), 'details').length, 0)
 })
 
 /** Render the panel again without discarding the hook state a click just wrote. */
@@ -3211,6 +3612,331 @@ await check('a controller that rejects the first attempt does not crash the pane
 })
 
 console.log('\noptional DSH UI')
+
+// Exercise the fallback React mounts if a host export throws during render.
+function failedHost(tree, type) {
+  const wrapper = findComponent(tree, props => props.children?.type === type)
+  assert.ok(wrapper, 'host component needs an error boundary')
+  const boundary = new wrapper.type()
+  boundary.props = wrapper.props
+  boundary.state = wrapper.type.getDerivedStateFromError(new Error('incompatible host'))
+  return boundary.render()
+}
+
+function hostPanel(ui, extra = {}) {
+  const app = loadBundle(ui)
+  app.slots[0] = viewOf([cellOf(), cellOf({ id: 'c2', source: 'plot()' })], { ...inspectorPage, ...extra })
+  // Events below drive the only requests in these tests.
+  app.React.useEffect = () => {}
+  const panel = () => {
+    app.React.reset()
+    return app.component('sidebar.right.pane.tab')(panelProps)
+  }
+  return { ...app, panel }
+}
+
+await check('DSH auth tabs mount only the current fields and never carry a password into a token', () => {
+  const ui = { SegmentedControl() {} }
+  const { ctx, registered, React, slots } = hostPanel(ui)
+  ctx.get = () => undefined
+  const main = registered.slots.find(entry => entry.spec.name === 'main')
+  const props = main.spec.inject()
+  props.edits.set({ id: 1, servers: [] })
+  slots.length = 0
+  const manager = main.Component({ ...props, t: key => key })
+  const editor = findComponent(manager, props => props.target?.id === 1)
+  slots.length = 0
+  const render = () => {
+    React.reset()
+    return formOf(editor.type(editor.props))
+  }
+  const select = mode => findAll(render(), ui.SegmentedControl)[0].props.onChange(mode)
+  const initial = render()
+  const { id, options } = findAll(initial, ui.SegmentedControl)[0].props
+  const panels = tree => findAll(tree, 'section').filter(s => s.props.role === 'tabpanel')
+  const ids = options.map(o => id + '-' + o.value)
+  assert.deepEqual(panels(initial).map(s => [s.props['aria-labelledby'], s.props.id]), ids.map(i => [i, i + '-panel']))
+  assert.deepEqual(panels(initial).map(s => s.props.hidden), [false, true, true])
+  fieldOf(initial, 'authPassword').props.onChange({ target: { value: 'old password' } })
+  fieldOf(initial, 'proxyCookie').props.onChange({ target: { value: 'proxy=1' } })
+  select('token')
+  assert.equal(fieldOf(render(), 'authPassword'), undefined)
+  assert.equal(fieldOf(render(), 'authToken').props.value, '')
+  fieldOf(render(), 'authToken').props.onChange({ target: { value: 'old token' } })
+  select('cookie')
+  assert.deepEqual(panels(render()).map(s => s.props.hidden), [true, true, false])
+  assert.equal(findAll(render(), 'input').some(n => n.props.type === 'password'), false)
+  assert.equal(findAll(render(), 'textarea').length, 1)
+  assert.equal(fieldOf(render(), 'proxyCookie').props.value, 'proxy=1')
+  select('password')
+  assert.equal(fieldOf(render(), 'authPassword').props.value, '')
+})
+
+await check('DSH chart modal handles zoom shortcuts and preserves zoom if the host dialog fails', () => {
+  const ui = { Modal() {} }
+  const { React, slots, panel } = hostPanel(ui, { cells: [chartCell(chartAsset('a'))] })
+  chartButton(renderedChart(panel()), 'enlargeChart').props.onClick()
+  const workspace = findComponent(panel(), props => props.charts?.active && !props.cell)
+  const closed = []
+  const charts = { ...workspace.props.charts, open: target => closed.push(target) }
+  slots.length = 0
+  const render = () => {
+    React.reset()
+    return workspace.type({ ...workspace.props, charts })
+  }
+  const modal = findAll(render(), ui.Modal)[0].props
+  assert.equal(modal.headless, true)
+  const event = { key: '=', preventDefault() {}, stopPropagation() {} }
+  modal.onKeyDownCapture({ ...event, ctrlKey: true })
+  modal.onKeyDownCapture({ ...event, isComposing: true })
+  assert.equal(textOf(findAll(render(), 'output')[0]), '100%')
+  modal.onKeyDownCapture(event)
+  const native = failedHost(render(), ui.Modal)
+  assert.equal(textOf(findAll(native, 'output')[0]), '125%')
+  native.props.onKeyDown({ ...event, key: '0' })
+  assert.equal(textOf(findAll(render(), 'output')[0]), '100%')
+  native.props.onCancel({ preventDefault() {} })
+  assert.deepEqual(closed, [null])
+})
+
+await check('DSH run plan accepts controlled checkbox values and keeps the reviewed selection on fallback', () => {
+  const ui = { Modal() {}, Checkbox() {}, Tag() {}, FailureNotice() {} }
+  const { React, slots, panel } = hostPanel(ui)
+  chartButton(panel(), 'runPlan').props.onClick()
+  const plan = findComponent(panel(), props => props.plan)
+  plan.props.plan.rows[0].dirty = true
+  const submissions = []
+  let closed = 0
+  slots.length = 0
+  const render = (flags = {}) => {
+    React.reset()
+    return plan.type({ ...plan.props, submit: (...args) => submissions.push(args), close: () => closed++, ...flags })
+  }
+  const modal = flags => findAll(render(flags), ui.Modal)[0].props
+  const first = modal()
+  assert.equal(first.title, 'runPlan')
+  assert.equal(first.closeLabel, 'close')
+  assert.equal(findAll(first.children, ui.Tag)[0].props.tone, 'info')
+  const [row] = findAll(first.children, ui.Checkbox)
+  assert.match(row.props.label, /#1.*print\(1\)/)
+  row.props.onChange(false)
+  row.props.onChange(false)
+  findAll(first.footer, ui.Checkbox)[0].props.onChange(false)
+  assert.deepEqual(findAll(modal().children, ui.Checkbox).map(c => c.props.checked), [false, true])
+  assert.equal(byText(modal({ stale: true }).footer, 'runSelected · 1').props.disabled, true)
+  assert.equal(findAll(modal({ stale: true }).children, ui.FailureNotice)[0].props.message, 'planStale')
+  modal({ busy: true }).onClose()
+  assert.equal(closed, 0)
+  const local = failedHost(render(), ui.Modal)
+  assert.equal(local.type, 'dialog')
+  let open = false
+  local.props.ref({ showModal() { open = true }, close() { open = false }, querySelector() {} })
+  assert.equal(open, true)
+  const nativeRow = findAll(failedHost(local, ui.Checkbox), 'input')[0]
+  assert.equal(nativeRow.props.checked, false)
+  byText(local, 'runSelected · 1').props.onClick()
+  assert.deepEqual(submissions, [[['c2'], false]])
+  nativeRow.props.onChange()
+  assert.equal(findAll(modal().children, ui.Checkbox)[0].props.checked, true)
+  local.props.onCancel({ preventDefault() {} })
+  local.props.ref(null)
+  assert.equal(open, false)
+  assert.equal(closed, 1)
+})
+
+await check('DSH create modal shares the input, relative path and directory actions with the native fallback', async () => {
+  const ui = { Modal() {}, Input() {}, PathLabel() {}, FileTypeIcon() {} }
+  const { panel } = hostPanel(ui, { path: 'work/current.ipynb' })
+  const network = installFetch(viewOf([cellOf()], { root: '/project', folders: ['stats'] }))
+  try {
+    assert.equal(findAll(panel(), ui.PathLabel)[0].props.path, 'work/current.ipynb')
+    await byText(panel(), 'newNotebook').props.onClick()
+    const modal = () => findAll(panel(), ui.Modal)[0].props
+    const input = findAll(modal().children, ui.Input)[0]
+    assert.equal(input.props['data-modal-autofocus'], '')
+    input.props.onChange({ target: { value: 'daily' } })
+    assert.equal(findAll(modal().children, ui.FileTypeIcon)[0].props.kind, 'folder')
+    await byText(modal().children, 'stats').props.onClick()
+    assert.equal(findAll(modal().children, ui.PathLabel)[0].props.path, 'stats/daily.ipynb')
+    const local = failedHost(panel(), ui.Modal)
+    assert.equal(failedHost(local, ui.Input).props.value, 'daily')
+    assert.equal(failedHost(local, ui.PathLabel), 'stats/daily.ipynb')
+    assert.equal(network.calls.some(call => call.command), false)
+    await byText(modal().footer, 'createFile').props.onClick()
+    const sent = network.calls.filter(call => call.command)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].command.path, 'stats/daily.ipynb')
+    assert.equal(findAll(panel(), ui.Modal).length, 0)
+  } finally { network.restore() }
+})
+
+await check('DSH paths and file types use the current directory and never change the relative transfer path', async () => {
+  const ui = { PathLabel() {}, FileTypeIcon() {}, FailureNotice() {} }
+  const browser = projectBrowser(({ path, mode }) => {
+    if (mode === 'preview') return { error: 'unavailable' }
+    return { entries: path ? [{ name: 'sales.csv', type: 'file' }, { name: 'demo.ipynb', type: 'notebook' }]
+      : [{ name: 'data', type: 'directory' }] }
+  }, { name: 'python3' }, ui)
+  try {
+    await tick()
+    const { render } = browser
+    assert.equal(findAll(render(), ui.FileTypeIcon)[0].props.kind, 'folder')
+    await chartButton(render(), 'data').props.onClick()
+    assert.equal(findAll(render(), ui.PathLabel)[0].props.path, 'work/analysis/data')
+    assert.equal(failedHost(render(), ui.PathLabel), 'data')
+    const [csv, notebook] = findAll(render(), ui.FileTypeIcon)
+    assert.equal(csv.props.path, 'data/sales.csv')
+    assert.equal(notebook.props.kind, 'code')
+    assert.equal(failedHost(render(), ui.FileTypeIcon).type, 'svg')
+    await chartButton(render(), 'filePreview · sales.csv').props.onClick()
+    assert.equal(browser.calls.at(-1).path, 'data/sales.csv')
+    assert.equal(findAll(render(), ui.FailureNotice)[0].props.message, 'unavailable')
+    assert.equal(failedHost(render(), ui.FailureNotice).props.role, 'alert')
+  } finally { browser.close() }
+})
+
+await check('DSH profile tabs link both panels, preserve the table query and fall back independently', async () => {
+  const ui = { Modal() {}, SegmentedTabs() {}, SegmentedControl() {} }
+  let reads = 0, closed = 0
+  const render = gridHarness(async () => { reads++; return profileSample() }, { close: () => closed++ }, ui)
+  render()
+  await tick()
+  const tree = render()
+  const modal = findAll(tree, ui.Modal)[0]
+  assert.equal(modal.props.headless, true)
+  const { items, label, onChange, value } = findAll(tree, ui.SegmentedTabs)[0].props
+  assert.equal(label, 'profileTitle')
+  assert.equal(value, 'profileOverview')
+  const panels = node => findAll(node, 'section').filter(n => n.props.role === 'tabpanel')
+  assert.deepEqual(panels(tree).map(n => [n.props.id, n.props['aria-labelledby']]), items.map(i => [i.panelId, i.id]))
+  assert.deepEqual(panels(tree).map(n => n.props.hidden), [false, true])
+  onChange('profilePairs')
+  assert.deepEqual(panels(render()).map(n => n.props.hidden), [true, false])
+  assert.equal(findAll(render(), 'details').length, 0)
+  const previous = failedHost(render(), ui.SegmentedTabs)
+  assert.equal(findAll(previous, ui.SegmentedControl)[0].props.value, 'profilePairs')
+  const local = failedHost(previous, ui.SegmentedControl)
+  let focused
+  const tabs = findAll(local, 'button')
+  tabs[1].props.onKeyDown({ key: 'Home', preventDefault() {}, stopPropagation() {},
+    currentTarget: { parentElement: { querySelectorAll: () => tabs.map((_, i) => ({ focus() { focused = i } })) } } })
+  assert.equal(focused, 0)
+  assert.equal(findAll(render(), 'details').length, 3)
+  assert.equal(reads, 1)
+  modal.props.onClose()
+  assert.equal(closed, 1)
+})
+
+await check('DSH table headers keep the dtype and sort by column position after a tooltip failure', async () => {
+  const ui = { Button() {}, Tooltip() {} }
+  const calls = []
+  const grid = gridHarness(async query => {
+    calls.push(query)
+    return sampleTable({ columns: ['same', 'same'] })
+  }, null, ui)
+  const header = () => findAll(grid(), 'th')[2]
+  grid()
+  await tick()
+  const sort = findAll(header(), ui.Button)[0]
+  assert.equal(sort.props['aria-label'], 'gridAsc · same')
+  assert.equal(textOf(findAll(sort, 'small')[0]), 'int64')
+  assert.equal(findAll(header(), ui.Tooltip)[0].props.label, 'gridAsc · same')
+  sort.props.onClick()
+  grid()
+  await tick()
+  assert.equal(header().props['aria-sort'], 'ascending')
+  const fallback = failedHost(header(), ui.Tooltip)
+  assert.equal(fallback.props.title, 'gridDesc · same')
+  fallback.props.onClick()
+  grid()
+  await tick()
+  assert.deepEqual(calls.slice(1).map(q => [q.sortColumn, q.direction]), [[2, 'asc'], [2, 'desc']])
+})
+
+await check('native parent dialogs never cover the profile, even if only the grid Modal failed', async () => {
+  const ui = { Modal() {}, SegmentedTabs() {} }
+  const grid = gridHarness(async () => sampleTable(), null, ui)
+  grid()
+  await tick()
+  chartButton(grid(), 'gridExpand').props.onClick()
+  const outer = grid()
+  const fallback = failedHost(outer, ui.Modal)
+  fallback.props.ref({ showModal() {}, close() {}, querySelector() {} })
+  byText(fallback, 'profileTitle').props.onClick()
+  const entry = findComponent(grid(), p => 'filtered' in p)
+  assert.equal(entry.props.nativeOnly, true)
+  const profile = gridHarness(async () => profileSample(), { nativeOnly: entry.props.nativeOnly }, ui)
+  assert.equal(profile().type, 'dialog')
+  await tick()
+  assert.equal(findAll(profile(), ui.SegmentedTabs).length, 1)
+  fallback.props.ref(null)
+})
+
+await check('DSH read failure retries the inspected frame without losing the modal or repeating a write', async () => {
+  const ui = { Modal() {}, FailureNotice() {} }
+  const calls = []
+  const profile = gridHarness(async q => {
+    calls.push(q)
+    return calls.length === 1 ? { status: 'busy' } : profileSample()
+  }, {}, ui)
+  profile()
+  await tick()
+  const notice = findAll(profile(), ui.FailureNotice)[0].props
+  assert.equal(notice.retryLabel, 'retry')
+  assert.equal(notice.message, 'varsBusy')
+  assert.equal(failedHost(profile(), ui.FailureNotice).props.role, 'alert')
+  notice.onRetry()
+  assert.equal(findAll(profile(), ui.Modal).length, 1)
+  await tick()
+  assert.deepEqual(calls.map(c => c.mode), ['profile', 'profile'])
+  assert.deepEqual(calls[1], calls[0])
+  assert.equal(findAll(profile(), ui.FailureNotice).length, 0)
+  assert.equal(findAll(profile(), 'details').length, 3)
+})
+
+await check('DSH queue disclosure, stop and skip controls keep distinct keyboard and command targets', () => {
+  const ui = { DisclosureRow() {}, IconQueueOutlineRegular() {} }
+  const batch = { id: 'batch', ids: ['c1', 'c2'], index: 0 }
+  const { React, slots, panel } = hostPanel(ui, { batch, runningAll: true })
+  const node = findComponent(panel(), p => p.batch === batch)
+  const commands = []
+  slots.length = 0
+  const render = () => { React.reset(); return node.type({ ...node.props, send: cmd => commands.push(cmd) }) }
+  const header = findAll(render(), ui.DisclosureRow)[0].props
+  assert.equal(header.title, 'runQueue · 1 / 2')
+  assert.equal(header.expandOnRowClick, true)
+  assert.equal(findAll(header.icon, ui.IconQueueOutlineRegular).length, 1)
+  assert.equal(findAll(header.headerAccessory, 'progress')[0].props.max, 2)
+  header.onToggle()
+  assert.equal(commands.length, 0)
+  const open = render()
+  assert.equal(findAll(open, ui.DisclosureRow)[0].props.open, true)
+  chartButton(open, 'skipRunCell #2').props.onClick()
+  byText(header.headerAccessory, 'stopAfter').props.onClick()
+  assert.deepEqual(commands.map(c => [c.action, c.batchId]), [['skipRunCell', 'batch'], ['stopRunAll', 'batch']])
+  assert.equal(byText(failedHost(open, ui.DisclosureRow), header.title).props['aria-expanded'], true)
+})
+
+await check('DSH pills and tags keep cell selection, agent attribution and the native label on failure', () => {
+  const ui = { Pill() {}, Tag() {}, IconStopFillRegular() {}, IconBranchOutlineRegular() {} }
+  const { panel, React } = hostPanel(ui, { cells: [cellOf({ source: 'a = 1', origin: 'agent' }), cellOf({ id: 'c2', source: 'print(a)' })] })
+  const tree = panel()
+  assert.ok(findAll(tree, ui.IconStopFillRegular).length)
+  assert.ok(findAll(tree, ui.IconBranchOutlineRegular).length)
+  const item = findComponent(tree, p => p.cell?.id === 'c1')
+  const cell = item.type(item.props)
+  assert.equal(textOf(findAll(cell, ui.Tag)[0]), 'agent')
+  assert.equal(textOf(failedHost(cell, ui.Tag)), 'agent')
+  assert.ok(findAll(cell, 'span').some(node => node.props.title === 'agentCell'))
+  byText(tree, 'deps').props.onClick()
+  const dep = findComponent(panel(), p => p.analysis)
+  let selected
+  React.reset()
+  const pills = findAll(dep.type({ ...dep.props, select: id => { selected = id } }), ui.Pill)
+  assert.deepEqual(pills.map(p => p.props.active), [true, false])
+  pills[1].props.onClick()
+  assert.equal(selected, 'c2')
+})
 
 await check('a partial host can supply just the toolbar, with a per-control error fallback', () => {
   const ui = { Button() {}, Tooltip() {}, IconPlayOutlineRegular() {} }

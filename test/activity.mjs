@@ -138,6 +138,20 @@ await check('a run start is replaced by its outcome', async () => {
   assert.doesNotMatch(notes[0].text, /still running/)
 })
 
+await check('withdrawing a queued cell replaces the start without claiming the source executed', () => {
+  const activity = new NotebookActivity()
+  for (const mode of ['smart', 'compact']) {
+    activity.record('s', { ...edit, type: 'run-start' }, { mode })
+    activity.record('s', { ...edit, type: 'run-end', changedDuringRun: true,
+      execution: { status: 'cancelled', outputs: [] } }, { mode })
+    const notes = activity.drain('s')
+    assert.equal(notes.length, 1)
+    assert.equal(notes[0].summary, 'Cancelled queued cell 2 (code) before execution')
+    assert.match(notes[0].text, /before execution/)
+    assert.doesNotMatch(notes[0].text, /user ran|still running|output|during execution/i)
+  }
+})
+
 await check('a run that printed quotes the end of its output', async () => {
   const [note] = notesOf([{
     type: 'run-end',
