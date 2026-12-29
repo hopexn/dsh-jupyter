@@ -556,7 +556,7 @@ dataUrl}`），客户端两种都认。
 - 本轮在 DSH 0.4.0-alpha.1 Web 端验证。`factorySlot` 优先使用插槽传入的 `renderFactorySlot`，用于长输出展开按钮（`conversation.session.panel.fold`）、任务预览图库（`conversation.images.content`）、图片菜单（`contextMenu.button`）与成功提示（`workspace.toast.content`）。不要求插件声明新的硬依赖。
 - `OutputImage` 用 `useContextMenu` 绑定右键与键盘。仅将通过路径检查的同源资产按页面基址展开后交给宿主。内联图片不传给菜单或图库。Notebook 内的放大、固定和对比仍由 `ChartWorkspace` 接管。
 - `ui` 尝试一次加载 `@deepseek-ai/dsh-client-ui-primitives/client`。这是内部接口，宿主升级时要复测。`optionalUI` 对缺失组件直接走本地实现，`UIBoundary` 隔离渲染异常。复用范围按组件判断，部分导出缺失时其他组件照常工作。复制优先 `writeClipboard`，失败再用浏览器 API，表格保留手动复制路径。
-- `control` 复用 Button、Tooltip，`textInput`、`checkbox` 接受受控值。`pill` 用于依赖跳转、运行历史与同步，`tag` 标记草稿、来源与认证方式。`fileIcon`、`pathLabel` 展示文件类型和路径。`RunQueue` 用 DisclosureRow 收起明细，进度和停止按钮放在独立的 `headerAccessory`。只给读取失败的 `failureNotice` 提供重试，避免重复写入。
+- `control` 复用 Button、Tooltip。目录导航和密集列表用 `nativeTitle` 保留浏览器提示，避免浮层被原生弹窗遮挡或为每行挂载 Tooltip。`textInput`、`checkbox` 接受受控值。`pill` 用于依赖跳转、运行历史与同步，`tag` 标记草稿、来源与认证方式。`fileIcon`、`pathLabel` 展示文件类型和路径。`RunQueue` 用 DisclosureRow 收起明细，进度和停止按钮放在独立的 `headerAccessory`。只给读取失败的 `failureNotice` 提供重试，避免重复写入。
 - `panelDialog` 在新建和运行计划中使用 Modal 的标题与页脚，在数据表、数据质量和图表中用 `headless` 保留专用工具栏。弹窗挂在侧栏之外，`.dshj-modal` 与 `.dshj-root` 共用主题变量。缺少 Modal 或渲染失败时由 `useNativeDialog` 在挂载时调用 `showModal()`。原生表格弹窗内的数据质量面板也用原生弹窗，避免宿主弹窗被浏览器顶层遮住。
 - `tabSet` 统一标签和面板 ID，保留隐藏的面板节点，只挂载当前内容。`profileTabs` 依次尝试 SegmentedTabs、SegmentedControl 和本地键盘标签。认证方式使用 SegmentedControl，降级时使用 `useInlinePicker`。切换认证方式清空密码或令牌，保留独立的代理 Cookie。编辑器、文件选择、表格排序、HTML 清洗与输出预算仍由插件处理。
 - `VariableDetail` 仅对 Python 容器的有限样本使用 `JsonTree`，字典保留键值对数组以免覆盖同名截断键。DataFrame 继续用 `DataGrid`。

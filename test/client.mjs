@@ -3958,6 +3958,54 @@ await check('a partial host can supply just the toolbar, with a per-control erro
   assert.deepEqual(ran, ['c1', 'print(1)'])
 })
 
+await check('host buttons keep quote targets and the disabled draft guard', () => {
+  const ui = { Button() {}, Tooltip() {} }
+  const fresh = loadBundle(ui)
+  let quoted
+  const props = { notebookId: 'main', onReference: (...args) => { quoted = args } }
+  const cell = cellOf({ rev: 7 })
+  const quote = tree => findAll(tree, ui.Button).find(node => node.props['data-quoted'] === false)
+  const tree = renderCellIn(fresh, cell, { props })
+  assert.ok(findAll(tree, ui.Tooltip).some(node => node.props.label === 'refSource'))
+  quote(tree).props.onClick()
+  assert.deepEqual(quoted, ['main', cell.id, 7, 'source'])
+  assert.equal(quote(renderCellIn(fresh, cell, { props: { ...props, draft: 'edited' } })).props.disabled, true)
+})
+
+await check('create dialog uses host inputs and buttons with native folder hints and recoverable fields', async () => {
+  const ui = { Button() {}, Input() {}, Tooltip() {} }
+  const fresh = loadBundle(ui)
+  const view = viewOf([cellOf()], { folders: ['reports'], root: '/project' })
+  const net = installFetch(view)
+  fresh.slots[0] = view
+  const render = () => {
+    fresh.React.reset()
+    return fresh.component('sidebar.right.pane.tab')(panelProps)
+  }
+  const dialog = () => findAll(render(), 'dialog').find(node => node.props['aria-label'] === 'createTitle')
+  const field = label => findAll(dialog(), ui.Input).find(node => node.props['aria-label'] === label)
+  try {
+    await findAll(render(), ui.Button).find(node => node.props['aria-label'] === 'newNotebookHint').props.onClick()
+    const folder = findAll(dialog(), ui.Button).find(node => node.props.title === 'reports')
+    assert.equal(folder.props.nativeTitle, undefined)
+    await folder.props.onClick()
+    findAll(dialog(), ui.Button).find(node => textOf(node) === 'enterFolder').props.onClick()
+    assert.equal(field('localPath').props.value, 'reports')
+    field('fileName').props.onChange({ target: { value: '汇总' } })
+    field('fileName').props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } })
+    assert.equal(net.calls.filter(c => c.command).length, 0)
+    const wrapper = findComponent(dialog(), props => props.children?.props?.['aria-label'] === 'fileName')
+    const boundary = new wrapper.type()
+    boundary.props = wrapper.props
+    boundary.state = wrapper.type.getDerivedStateFromError(new Error('broken Input'))
+    const local = boundary.render()
+    assert.equal(local.type, 'input')
+    assert.equal(local.props.value, '汇总')
+    await local.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+    assert.equal(net.calls.find(c => c.command).command.path, 'reports/汇总.ipynb')
+  } finally { net.restore() }
+})
+
 await check('host code and diff cards keep editing, kernel language, undo and large-diff guards', () => {
   const ui = { CodeBlock() {}, DiffBlock() {} }
   const fresh = loadBundle(ui)
