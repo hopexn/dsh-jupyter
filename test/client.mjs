@@ -2473,6 +2473,7 @@ await check('a proxy cookie rides along with the token and is never stored', asy
     tree = renderEditor()
     fieldOf(formOf(tree), 'authPassword').props.onChange({ target: { value: 'jupyter-password' } })
     tree = renderEditor()
+    assert.equal(findAll(formOf(tree), 'details').find(node => node.props.className === 'dshj-cookie-guide').props.open, false)
     // A proxied deployment needs the browser's SSO cookie *and* Jupyter's own credential.
     fieldOf(formOf(tree), 'proxyCookie').props.onChange({
       target: { value: 'accessproxy_session=abc123; apdid=device-1' },
@@ -2497,6 +2498,47 @@ await check('a proxy cookie rides along with the token and is never stored', asy
   }
 })
 
+await check('cookie checks are explicit, isolated from passwords and discard stale results', async () => {
+  const fields = serverFields([])
+  const state = installFetch({ ...fields, check: 'passed' })
+  try {
+    let form = formOf(openConnections(primedTree(fields)))
+    const button = () => findAll(form, 'button').find(node => textOf(node) === 'checkCookie')
+    const change = (field, value) => {
+      fieldOf(form, field).props.onChange({ target: { value } })
+      form = formOf(renderEditor())
+    }
+    assert.equal(button(), undefined)
+    change('proxyCookie', 'session=first')
+    assert.equal(button().props.disabled, true)
+    change('serverUrl', 'https://example.org/lab')
+    change('authPassword', 'private')
+    assert.equal(button().props.type, 'button')
+    assert.equal(state.calls.some(call => call.command), false)
+    const pending = button().props.onClick()
+    form = formOf(renderEditor())
+    assert.match(textOf(form), /checkingCookie/)
+    change('proxyCookie', 'session=second')
+    await pending
+    form = formOf(renderEditor())
+    assert.doesNotMatch(textOf(form), /cookiePassed/)
+    await button().props.onClick()
+    form = formOf(renderEditor())
+    assert.match(textOf(form), /cookiePassed/)
+    assert.deepEqual(state.calls.filter(call => call.command).map(call => call.command),
+      ['first', 'second'].map(value => ({ action: 'checkCookie', url: 'https://example.org/lab', cookie: 'session=' + value })))
+    change('serverUrl', 'https://example.org/user/me/lab')
+    assert.doesNotMatch(textOf(form), /cookiePassed/)
+    globalThis.fetch = async () => { throw new Error('session=second') }
+    await button().props.onClick()
+    form = formOf(renderEditor())
+    assert.match(textOf(form), /cookieFailed/)
+    assert.doesNotMatch(textOf(form), /session=second/)
+  } finally {
+    state.restore()
+  }
+})
+
 await check('cookie-only mode asks for the cookie and nothing else', async () => {
   const local = serverOf({ key: 'http://127.0.0.1:9002' })
   const fields = serverFields([local])
@@ -2509,11 +2551,24 @@ await check('cookie-only mode asks for the cookie and nothing else', async () =>
     let form = formOf(tree)
     assert.equal(fieldOf(form, 'authToken'), undefined, 'cookie-only mode has no token field')
     assert.equal(fieldOf(form, 'authPassword'), undefined, 'cookie-only mode has no password field')
+    const guide = () => findAll(form, 'details').find(node => node.props.className === 'dshj-cookie-guide')
+    assert.equal(guide().props.open, true)
+    assert.match(textOf(guide()), /cookieNetwork.*cookieRequest.*cookieCopy.*cookiePrivacy/)
+    for (const url of ['javascript:alert(1)', 'https://user:pass@example.org/', 'https://']) {
+      fieldOf(form, 'serverUrl').props.onChange({ target: { value: url } })
+      form = formOf(renderEditor())
+      assert.equal(findAll(guide(), 'a').length, 0)
+    }
+    fieldOf(form, 'serverUrl').props.onChange({ target: { value: 'https://example.org/user/me/lab?token=secret#private' } })
+    form = formOf(renderEditor())
+    const link = findAll(guide(), 'a')[0]
+    assert.equal(link.props.href, 'https://example.org/user/me/lab')
+    assert.equal(link.props.rel, 'noopener noreferrer')
     fieldOf(form, 'serverUrl').props.onChange({ target: { value: 'https://proxied.corp.example/lab' } })
     form = formOf(renderEditor())
     const submit = flatten(form).find((node) => node.type === 'button' && node.props.type === 'submit')
     assert.equal(submit.props.disabled, true, 'a cookie-only connection needs the cookie')
-    fieldOf(formOf(renderEditor()), 'proxyCookie').props.onChange({ target: { value: 'accessproxy_session=only' } })
+    fieldOf(formOf(renderEditor()), 'cookieLabel').props.onChange({ target: { value: 'accessproxy_session=only' } })
     form = formOf(renderEditor())
     await form.props.onSubmit({ preventDefault() {} })
     const posts = fetchState.calls.filter((call) => call.command?.action === 'connectServer')
@@ -3230,6 +3285,54 @@ await check('a partial host can supply just the toolbar, with a per-control erro
   assert.equal(local.props.title, 'runHint')
   local.props.onClick()
   assert.deepEqual(ran, ['c1', 'print(1)'])
+})
+
+await check('host buttons keep quote targets and the disabled draft guard', () => {
+  const ui = { Button() {}, Tooltip() {} }
+  const fresh = loadBundle(ui)
+  let quoted
+  const props = { notebookId: 'main', onReference: (...args) => { quoted = args } }
+  const cell = cellOf({ rev: 7 })
+  const quote = tree => findAll(tree, ui.Button).find(node => node.props['data-quoted'] === false)
+  const tree = renderCellIn(fresh, cell, { props })
+  assert.ok(findAll(tree, ui.Tooltip).some(node => node.props.label === 'refSource'))
+  quote(tree).props.onClick()
+  assert.deepEqual(quoted, ['main', cell.id, 7, 'source'])
+  assert.equal(quote(renderCellIn(fresh, cell, { props: { ...props, draft: 'edited' } })).props.disabled, true)
+})
+
+await check('create dialog uses host inputs and buttons with native folder hints and recoverable fields', async () => {
+  const ui = { Button() {}, Input() {}, Tooltip() {} }
+  const fresh = loadBundle(ui)
+  const view = viewOf([cellOf()], { folders: ['reports'], root: '/project' })
+  const net = installFetch(view)
+  fresh.slots[0] = view
+  const render = () => {
+    fresh.React.reset()
+    return fresh.component('sidebar.right.pane.tab')(panelProps)
+  }
+  const dialog = () => findAll(render(), 'dialog').find(node => node.props['aria-label'] === 'createTitle')
+  const field = label => findAll(dialog(), ui.Input).find(node => node.props['aria-label'] === label)
+  try {
+    await findAll(render(), ui.Button).find(node => node.props['aria-label'] === 'newNotebookHint').props.onClick()
+    const folder = findAll(dialog(), ui.Button).find(node => node.props.title === 'reports')
+    assert.equal(folder.props.nativeTitle, undefined)
+    await folder.props.onClick()
+    findAll(dialog(), ui.Button).find(node => textOf(node) === 'enterFolder').props.onClick()
+    assert.equal(field('localPath').props.value, 'reports')
+    field('fileName').props.onChange({ target: { value: '汇总' } })
+    field('fileName').props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } })
+    assert.equal(net.calls.filter(c => c.command).length, 0)
+    const wrapper = findComponent(dialog(), props => props.children?.props?.['aria-label'] === 'fileName')
+    const boundary = new wrapper.type()
+    boundary.props = wrapper.props
+    boundary.state = wrapper.type.getDerivedStateFromError(new Error('broken Input'))
+    const local = boundary.render()
+    assert.equal(local.type, 'input')
+    assert.equal(local.props.value, '汇总')
+    await local.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+    assert.equal(net.calls.find(c => c.command).command.path, 'reports/汇总.ipynb')
+  } finally { net.restore() }
 })
 
 await check('host code and diff cards keep editing, kernel language, undo and large-diff guards', () => {

@@ -337,8 +337,20 @@ await check('server management works without a conversation and refreshes open p
   const events = []
   model.subscribe('watch', event => events.push(event.type))
   try {
+    const check = { action: 'checkCookie', url: URL_UNDER_TEST }
+    assert.deepEqual(await tasks.command({ ...check, cookie: 'bad' }), { check: 'format' })
+    const browser = new JupyterServerClient({ url: URL_UNDER_TEST, ...credentialFields(URL_UNDER_TEST) })
+    await browser.json('/api/kernels')
+    const cookie = browser.wsTarget('/api/kernels').headers.cookie
+    if (browser.authMode === 'password') {
+      assert.deepEqual(await tasks.command({ ...check, cookie }), { check: 'passed' })
+    }
+    assert.deepEqual(tasks.connections().servers, [])
+    assert.deepEqual(events, [])
     const result = await tasks.command({ action: 'connectServer', url: URL_UNDER_TEST, ...credentialFields(URL_UNDER_TEST) })
     assert.equal(result.server, FIRST_KEY)
+    assert.deepEqual(await tasks.command({ ...check, url: FIRST_KEY + '?token=' + (TOKEN || 'ignored'),
+      cookie: 'session=invalid' }), { check: 'auth' })
     await tasks.command({ action: 'connectServer', url: FIRST_KEY, name: 'Renamed' })
     assert.equal(tasks.connections().servers[0].name, 'Renamed')
     await assert.rejects(tasks.command({ action: 'forgetServer', server: FIRST_KEY }), /Confirm/)

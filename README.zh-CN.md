@@ -129,7 +129,16 @@
 
 令牌可从 `jupyter server list` 的 URL 中取得。密码应使用登录页输入的原始密码，不能使用哈希值。
 
-使用 SSO 时，先在浏览器登录，再从开发者工具的网络请求头中复制该站点的 `Cookie` 值，填入**代理 Cookie**。若 Jupyter 还要求认证，可同时填写令牌或密码。Cookie 过期后，在**管理服务器 → 编辑**中更新。
+使用 SSO 时，在服务器表单填写 Jupyter 地址，选择**仅代理 Cookie**。如果 Jupyter 还要求密码或令牌，请选择对应方式，再展开**如何获取 Cookie？**。
+
+1. 点击**在浏览器中打开 Jupyter**，完成登录，等工作区加载完成。
+2. 在 Chrome 或 Edge 按 F12（Mac 按 ⌘⌥I）打开开发者工具，切换到**网络（Network）**，刷新 Jupyter 页面。
+3. 选中发往该 Jupyter 站点的成功请求，例如 `api/sessions`。在 **Headers → Request Headers** 中找到 `Cookie`。
+4. 复制完整的值（如 `a=…; b=…`），粘贴到**代理 Cookie**，核对服务器地址后可点击**校验 Cookie**，检查仅用 Cookie 能否访问 Jupyter。校验不会保存连接。不要带上 `Cookie:` 前缀，也不要复制响应里的 `Set-Cookie`。
+
+5. 点击**连接**或**保存**。如果服务器还要求密码或令牌，单独校验可能无法通过，补充凭据后仍可连接。
+
+Cookie 可用于登录，请勿分享或截图。过期后在**管理服务器 → 编辑**中重新粘贴并保存。
 
 也可以在 `$DSH_PROFILE_DIR/cordis.patch.yml` 的插件条目中配置多台服务器：
 

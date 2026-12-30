@@ -129,7 +129,16 @@ Opening **Manage servers** checks for Jupyter servers running under your account
 
 Find your token in the URL from `jupyter server list`. For password authentication, use the password you type on the login page. A password hash won’t work.
 
-For SSO, sign in through your browser. In DevTools → Network, copy the `Cookie` request header value for that host into **Proxy cookie**. Add a token or password if Jupyter also requires one. When the cookie expires, update it under **Manage servers → Edit**.
+For SSO, enter the Jupyter address and select **Proxy cookie only**. If Jupyter also requires a password or token, select that method and expand **How do I get the cookie?**
+
+1. Click **Open Jupyter in your browser**, sign in and wait for the workspace to load.
+2. In Chrome or Edge, press F12 (⌘⌥I on Mac) to open DevTools. Select **Network** and reload Jupyter.
+3. Select a successful request to your Jupyter site, such as `api/sessions`. Find `Cookie` under **Headers → Request Headers**.
+4. Paste the full value (e.g. `a=…; b=…`) into **Proxy cookie**, check the address and optionally click **Check cookie** to test access with the cookie alone. This does not save the connection. Omit the `Cookie:` prefix and avoid the response header `Set-Cookie`.
+
+5. Click **Connect** or **Save**. If the server also requires a password or token, the cookie check may fail. You can still connect with both credentials.
+
+Cookies grant access. Keep them out of chats and screenshots. When the cookie expires, replace it under **Manage servers → Edit** and save.
 
 You can also configure multiple servers in the plugin entry in `$DSH_PROFILE_DIR/cordis.patch.yml`.
 

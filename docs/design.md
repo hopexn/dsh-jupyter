@@ -23,7 +23,7 @@
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
 | 项目共享、旧会话合并、本地文件与远程副本 | §3.2 §3.3 | `lib/workspace.js`：`workspaceKey` `localFile` `writeNotebook` `listFolders`；`Notebooks.projectKey` `#key` `#desk` `#broadcast` `#flushKey` `#saveLocal` `folders` `catalog`；`JupyterRuntime.isSharedPath`；`RemoteProjects.copyRoot` | `test/notebook.mjs` `test/e2e.mjs` `test/register.mjs` |
-| 新建弹窗、目录导航与 Agent 自主命名 | §2.1 §4.6 | `lib/client.js`：`createDialog` `browse` `createFile`；`lib/index.js`：`PROMPT_TEXT` `notebookTool` | `test/client.mjs` `test/register.mjs` |
+| 新建弹窗、目录导航与 Agent 自主命名 | §2.1 §4.6 | `lib/client.js`：`createDialog` `textInput` `control` `browse` `createFile`；`lib/index.js`：`PROMPT_TEXT` `notebookTool` | `test/client.mjs` `test/register.mjs` |
 | 组件激活、工具可见性、当前单元格 | §2.1 §2.3 §4.6 | `lib/activity.js`：`PanelPresence` `LEASE_MS` `panelNotice` `registerContextInjection`；`Notebooks.focusedCell`；`lib/index.js`：`managementTools`；`lib/routes.js`：`presence`；`lib/client.js`：`usePresence` `focusCell` `draftBase` `resolveDraft` `Notebook` `Cell` | `test/activity.mjs` `test/client.mjs` `test/register.mjs` |
 | DSH 组件、Factory 插槽及旧版回退 | §4.4 §4.6 | `lib/client.js`：`ui` `UIBoundary` `optionalUI` `factorySlot` `control` `textInput` `HOST_ICONS` `stateDot` `confirmation` `successToast` `writeClipboard` `OutputImage` `codeLabels` `codeView` `diffView` `HOST_DIFF_CHARS` `VariableDetail` | `test/client.mjs` |
 | 表格分页、排序、筛选与传输限制 | §2.1 §4.2 §4.6 | `lib/table.js`：`tableQuery` `readTable` `TABLE` `MAX_SCAN` `MAX_ROWS` `MAX_COLUMNS` `MAX_TABLE_CHARS`；`lib/client.js`：`DataGrid` `gridTSV` | `test/client.mjs` `test/e2e.mjs` |
@@ -47,8 +47,9 @@
 | 模型改写单元格后的 diff | §3.2 §4.6 | `lib/notebook.js`: `previousSource` `revertCell`；`lib/client.js`: `diffRows` | `test/notebook.mjs` `test/client.mjs` |
 | 连接地址、token/密码、URL 归一化 | §5.2 | `lib/index.js`: `Config`；`lib/connections.js`: `SERVER_DEFAULTS` `SERVER_STRINGS` `NUMERIC_SETTINGS` `selectSettings` `normalizeServerSettings`；`lib/server.js`: `normalizeJupyterUrl` `JupyterServerClient` | `test/e2e.mjs` `test/register.mjs` |
 | 发现本机 Jupyter 服务、预填后确认添加 | §4.2 §4.6 §5.2 | `lib/discovery.js`：`runtimeDirectories` `readRecord` `records` `isRunning` `discoverLocalServers` `resolveLocalServer` `localServerAdded` `MAX_RECORD_BYTES` `DISCOVERY_TIMEOUT_MS`；`lib/tasks.js`：`JupyterTasks.discover` `command`；`lib/routes.js`：`TASK_ROUTE`；`lib/client.js`：`ServerEditor` `chooseLocal` `hasLocalToken` `connectionForm` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
-| 多台服务器并存、管理页增删改、面板绑定连接 | §3.1 §4.1 §4.6 §5.2 | `lib/connections.js`: `ServerRegistry` `ServerLink` `serverKey`；`lib/runtime.js`: `addServer` `removeServer` `servers` `setDefaultServer`；`lib/notebook.js`: `connectServer` `forgetServer` `bindServer` `activeServer`；`lib/routes.js`：`TASK_ROUTE`；`lib/tasks.js`：`JupyterTasks.connections` `command`；`lib/notebook.js`：`serversChanged`；`lib/client.js`：`connectionForm` `AUTH_MODES` `postTask` `ServerEditor` `TaskManager` | `test/e2e.mjs` `test/notebook.mjs` `test/client.mjs` |
+| 多台服务器并存、管理页增删改、面板绑定连接 | §3.1 §4.1 §4.6 §5.2 | `lib/connections.js`: `ServerRegistry` `ServerLink` `serverKey`；`lib/runtime.js`: `addServer` `removeServer` `servers` `setDefaultServer`；`lib/notebook.js`: `connectServer` `forgetServer` `bindServer` `activeServer`；`lib/routes.js`：`TASK_ROUTE`；`lib/tasks.js`：`JupyterTasks.connections` `command`；`lib/notebook.js`：`serversChanged`；`lib/client.js`：`connectionForm` `cookieGuide` `AUTH_MODES` `postTask` `ServerEditor` `TaskManager` | `test/e2e.mjs` `test/notebook.mjs` `test/client.mjs` |
 | 并发启动和重连 | §3.1 | `lib/runtime.js`: `#opening` `#openKernel` `ensureKernel` | `test/e2e.mjs` |
+| 单独校验代理 Cookie | §4.6 §5.2 | `lib/client.js`：`connectionForm` `checkCookie`；`lib/tasks.js`：`JupyterTasks.command` → `checkCookie` | `test/client.mjs` `test/e2e.mjs` |
 | 验证后再保存连接 | §5.2 | `lib/connections.js`: `ServerRegistry.preview`；`lib/runtime.js`: `connectServer` `#probeLink` | `test/e2e.mjs` `test/register.mjs` |
 | 多页镜像合并写 | §3.2 | `lib/notebook.js`: `isHeavy` `#persist` | `test/notebook.mjs` |
 | 重命名、关闭、重开、删除 | §4.1 | `lib/notebook.js`: `renameNotebook` `closeNotebook` `switchNotebook` `deleteNotebook` `openNames`；`lib/client.js`: `manager`；`lib/activity.js`: `noteFor` | `test/notebook.mjs` `test/client.mjs` `test/activity.mjs` |
@@ -528,6 +529,7 @@ dataUrl}`），客户端两种都认。
 - 以 DSH 0.3.0-rc.4 为验证版本。`factorySlot` 优先使用插槽传入的 `renderFactorySlot`，用于长输出展开按钮（`conversation.session.panel.fold`）、任务预览图库（`conversation.images.content`）、图片菜单（`contextMenu.button`）与成功提示（`workspace.toast.content`）。不要求插件声明新的硬依赖。
 - `OutputImage` 用 `useContextMenu` 绑定右键与键盘。仅将通过路径检查的同源资产按页面基址展开后交给宿主。内联图片不传给菜单或图库。Notebook 内的放大、固定和对比仍由 `ChartWorkspace` 接管。
 - `ui` 尝试一次加载 `@deepseek-ai/dsh-client-ui-primitives/client`。这是内部接口，宿主升级时要复测。`optionalUI` 对缺失组件直接走本地实现，`UIBoundary` 隔离渲染异常。按钮、输入、图标、状态、确认与提示集中适配。复制优先 `writeClipboard`，失败再用浏览器 API，表格保留手动复制路径。
+- `control` 统一处理单元格、选择器、目录导航、管理页与状态栏按钮。原生模态框内及密集列表用 `nativeTitle` 保留浏览器提示，避免 portal 被模态框遮挡或为每行挂载 Tooltip。图片触发器保留原生按钮以直接绑定菜单手势和图片布局。`createDialog` 用 `textInput` 编辑文件名和路径，保留原生 dialog 的焦点、选中和取消行为。多行编辑和文件选择仍用专用控件。
 - `VariableDetail` 仅对 Python 容器的有限样本使用 `JsonTree`，字典保留键值对数组以免覆盖同名截断键。DataFrame 继续用 `DataGrid`。
 
 - `InspectionPane` 可拖动或用方向键调节高度。变量、依赖与终端互斥显示，收起终端保留连接。换页或切换服务器时清空面板选择。
@@ -598,6 +600,8 @@ dataUrl}`），客户端两种都认。
   经 `layout.selectPanel(PANEL_ID)` 打开「Jupyter 管理」的服务器列表和添加表单（地址、认证方式、
   名称、凭据、可选的**代理 Cookie** 多行框，用于 SSO/访问代理）。认证方式有三项：
   `password`（默认，大多数部署的常见情况）/ `token` / `cookie`（仅代理 Cookie，不发 token/密码）。
+  `cookieGuide` 在仅 Cookie 模式下默认展开。登录链接只保留无用户信息的 HTTP(S) 地址的源和路径，用户自行复制请求头值。
+  粘贴后可显式向任务路由提交 `checkCookie`。独立客户端去掉 URL 令牌，仅带 Cookie 读取 `/api/kernels`，只返回 `passed/format/auth/failed`，不写注册表。表单改动后丢弃旧结果。
   **没有用户名字段**：Jupyter 忽略它，问了只是多一行；协议里的 `username` 保留给配置/工具。
   表单按单列排列，认证方式优先用分段选择器，缺失时回退到面板内展开的选择列表。
   连接列表每行显示名称 + 地址（第二行小字）+ 认证方式 chip + `编辑` + `移除`，同一行不再重复地址。
