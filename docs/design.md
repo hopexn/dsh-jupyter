@@ -22,17 +22,12 @@
 
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
-<<<<<<< HEAD
-| 项目共享、旧会话合并、本地文件与远程副本 | §3.2 §3.3 | `lib/workspace.js`：`workspaceKey` `localFile` `writeNotebook` `listFolders`；`Notebooks.projectKey` `#key` `#desk` `#broadcast` `#flushKey` `#saveLocal` `folders` `catalog`；`JupyterRuntime.isSharedPath`；`RemoteProjects.copyRoot` | `test/notebook.mjs` `test/e2e.mjs` `test/register.mjs` |
-| 新建弹窗、目录导航与 Agent 自主命名 | §2.1 §4.6 | `lib/client.js`：`createDialog` `textInput` `control` `browse` `createFile`；`lib/index.js`：`PROMPT_TEXT` `notebookTool` | `test/client.mjs` `test/register.mjs` |
-=======
 | DataFrame 数据质量、分布、异常值与列相关性 | §2.1 §4.2 §4.6 | `lib/profile.js`：`profileQuery` `readProfile` `validProfile` `validColumn` `PROFILE` `MAX_ROWS` `MAX_COLUMNS` `MAX_TEXT_CHARS` `MAX_PROFILE_CHARS`；`lib/runtime.js`：`JupyterRuntime.variables`；`lib/routes.js`：`inspectVariables`；`lib/client.js`：`VariableBrowser` `DataGrid` `DataProfile` `profileColumn` `profileBins` `profileValue` `profileCorrelations` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 按依赖重跑、范围运行、遇错停止、批次进度与跳过待运行格 | §2.2 §3.2 §4.1 §4.6 | `lib/client.js`：`DependencyPanel` `showPlan` `RunPlan` `runBatch` `RunQueue` `applyEvent` `poll`；`lib/notebook.js`：`Notebooks.command` `runPlan` `runAll` `#beginCodeRun` `batchState` `skipRunCell` `stopRunAll`；`lib/routes.js`：`registerNotebookRoutes` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 单独取消尚在内核队列等待的面板执行 | §2.2 §4.1 §4.6 | `lib/kernel.js`：`KernelConnection.execute`；`lib/runtime.js`：`JupyterRuntime.execute`；`lib/notebook.js`：`manualRuns` `cellView` `#startRun` `#phaseInto` `cancelQueued` `#settle` `#rememberRun`；`lib/activity.js`：`runEndNote`；`lib/client.js`：`Cell` `onCancelQueued` `RunQueue` `outcomeLabel` `noteLabel` | `test/transport.mjs` `test/notebook.mjs` `test/activity.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 远程项目文件浏览、预览、上传下载、插入读取代码 | §3.3 §4.1 §4.2 §4.6 | `lib/projects.js`：`RemoteProjects.files` `#upload` `visibleSegment` `fileBytes` `directoryEntries` `MAX_FILE_BYTES` `MAX_PREVIEW_BYTES` `MAX_ENTRIES`；`lib/notebook.js`：`projectFiles` `#checkProject`；`lib/routes.js`：`registerNotebookRoutes`；`lib/client.js`：`ProjectFiles` `projectReadCode` `downloadProjectFile` `PROJECT_FILE_BYTES` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 项目共享、旧会话合并、本地文件与远程副本 | §3.2 §3.3 | `lib/index.js`：`environmentDirectory`；`lib/workspace.js`：`workspaceKey` `localFile` `writeNotebook` `listFolders`；`Notebooks.projectKey` `#key` `#root` `#desk` `#broadcast` `#flushKey` `#saveLocal` `folders` `catalog`；`JupyterRuntime.isSharedPath`；`RemoteProjects.copyRoot` | `test/notebook.mjs` `test/e2e.mjs` `test/register.mjs` |
-| 新建弹窗、目录导航与 Agent 自主命名 | §2.1 §4.6 | `lib/client.js`：`createDialog` `browse` `createFile`；`lib/index.js`：`PROMPT_TEXT` `notebookTool` | `test/client.mjs` `test/register.mjs` |
->>>>>>> 2919b40148fc905a58de0848c2ee6dc0c1de2fa6
+| 新建弹窗、目录导航与 Agent 自主命名 | §2.1 §4.6 | `lib/client.js`：`createDialog` `textInput` `control` `browse` `createFile`；`lib/index.js`：`PROMPT_TEXT` `notebookTool` | `test/client.mjs` `test/register.mjs` |
 | 组件激活、工具可见性、当前单元格 | §2.1 §2.3 §4.6 | `lib/activity.js`：`PanelPresence` `LEASE_MS` `panelNotice` `registerContextInjection`；`Notebooks.focusedCell`；`lib/index.js`：`managementTools`；`lib/routes.js`：`presence`；`lib/client.js`：`usePresence` `focusCell` `draftBase` `resolveDraft` `Notebook` `Cell` | `test/activity.mjs` `test/client.mjs` `test/register.mjs` |
 | DSH 组件、Factory 插槽及旧版回退 | §4.4 §4.6 | `lib/client.js`：`ui` `UIBoundary` `optionalUI` `factorySlot` `control` `pill` `tag` `textInput` `checkbox` `useNativeDialog` `panelDialog` `tabSet` `profileTabs` `fileIcon` `pathLabel` `failureNotice` `HOST_ICONS` `stateDot` `confirmation` `successToast` `writeClipboard` `OutputImage` `codeLabels` `codeView` `diffView` `HOST_DIFF_CHARS` `VariableDetail` | `test/client.mjs` |
 | 表格分页、排序、筛选与传输限制 | §2.1 §4.2 §4.6 | `lib/table.js`：`tableQuery` `readTable` `TABLE` `MAX_SCAN` `MAX_ROWS` `MAX_COLUMNS` `MAX_TABLE_CHARS`；`lib/client.js`：`DataGrid` `gridTSV` | `test/client.mjs` `test/e2e.mjs` |
@@ -561,15 +556,10 @@ dataUrl}`），客户端两种都认。
 
 - 本轮在 DSH 0.4.0-alpha.1 Web 端验证。`factorySlot` 优先使用插槽传入的 `renderFactorySlot`，用于长输出展开按钮（`conversation.session.panel.fold`）、任务预览图库（`conversation.images.content`）、图片菜单（`contextMenu.button`）与成功提示（`workspace.toast.content`）。不要求插件声明新的硬依赖。
 - `OutputImage` 用 `useContextMenu` 绑定右键与键盘。仅将通过路径检查的同源资产按页面基址展开后交给宿主。内联图片不传给菜单或图库。Notebook 内的放大、固定和对比仍由 `ChartWorkspace` 接管。
-<<<<<<< HEAD
-- `ui` 尝试一次加载 `@deepseek-ai/dsh-client-ui-primitives/client`。这是内部接口，宿主升级时要复测。`optionalUI` 对缺失组件直接走本地实现，`UIBoundary` 隔离渲染异常。按钮、输入、图标、状态、确认与提示集中适配。复制优先 `writeClipboard`，失败再用浏览器 API，表格保留手动复制路径。
-- `control` 统一处理单元格、选择器、目录导航、管理页与状态栏按钮。原生模态框内及密集列表用 `nativeTitle` 保留浏览器提示，避免 portal 被模态框遮挡或为每行挂载 Tooltip。图片触发器保留原生按钮以直接绑定菜单手势和图片布局。`createDialog` 用 `textInput` 编辑文件名和路径，保留原生 dialog 的焦点、选中和取消行为。多行编辑和文件选择仍用专用控件。
-=======
 - `ui` 尝试一次加载 `@deepseek-ai/dsh-client-ui-primitives/client`。这是内部接口，宿主升级时要复测。`optionalUI` 对缺失组件直接走本地实现，`UIBoundary` 隔离渲染异常。复用范围按组件判断，部分导出缺失时其他组件照常工作。复制优先 `writeClipboard`，失败再用浏览器 API，表格保留手动复制路径。
 - `control` 复用 Button、Tooltip。目录导航和密集列表用 `nativeTitle` 保留浏览器提示，避免浮层被原生弹窗遮挡或为每行挂载 Tooltip。`textInput`、`checkbox` 接受受控值。`pill` 用于依赖跳转、运行历史与同步，`tag` 标记草稿、来源与认证方式。`fileIcon`、`pathLabel` 展示文件类型和路径。`RunQueue` 用 DisclosureRow 收起明细，进度和停止按钮放在独立的 `headerAccessory`。只给读取失败的 `failureNotice` 提供重试，避免重复写入。
 - `panelDialog` 在新建和运行计划中使用 Modal 的标题与页脚，在数据表、数据质量和图表中用 `headless` 保留专用工具栏。弹窗挂在侧栏之外，`.dshj-modal` 与 `.dshj-root` 共用主题变量。缺少 Modal 或渲染失败时由 `useNativeDialog` 在挂载时调用 `showModal()`。原生表格弹窗内的数据质量面板也用原生弹窗，避免宿主弹窗被浏览器顶层遮住。
 - `tabSet` 统一标签和面板 ID，保留隐藏的面板节点，只挂载当前内容。`profileTabs` 依次尝试 SegmentedTabs、SegmentedControl 和本地键盘标签。认证方式使用 SegmentedControl，降级时使用 `useInlinePicker`。切换认证方式清空密码或令牌，保留独立的代理 Cookie。编辑器、文件选择、表格排序、HTML 清洗与输出预算仍由插件处理。
->>>>>>> 2919b40148fc905a58de0848c2ee6dc0c1de2fa6
 - `VariableDetail` 仅对 Python 容器的有限样本使用 `JsonTree`，字典保留键值对数组以免覆盖同名截断键。DataFrame 继续用 `DataGrid`。
 
 - `InspectionPane` 可拖动或用方向键调节高度。变量、依赖与终端互斥显示，收起终端保留连接。换页或切换服务器时清空面板选择。

@@ -3722,7 +3722,7 @@ await check('DSH auth tabs mount only the current fields and never carry a passw
   assert.deepEqual(panels(render()).map(s => s.props.hidden), [true, true, false])
   assert.equal(findAll(render(), 'input').some(n => n.props.type === 'password'), false)
   assert.equal(findAll(render(), 'textarea').length, 1)
-  assert.equal(fieldOf(render(), 'proxyCookie').props.value, 'proxy=1')
+  assert.equal(fieldOf(render(), 'cookieLabel').props.value, 'proxy=1')
   select('password')
   assert.equal(fieldOf(render(), 'authPassword').props.value, '')
 })
