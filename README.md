@@ -44,6 +44,15 @@ Pages on one server share a kernel within a conversation. Each chat has its own 
 | Control context | Click **Context sync** to preview or remove queued items. Smart includes code and output excerpts. Compact sends status and errors. Off stops automatic updates. |
 | Quote a cell | Click the quotation marks to include saved code or Markdown. Save drafts first. Use **Quote output** or **Quote error** below a result to include that run. |
 
+### Choose cells to run and manage the queue
+
+Click a cell, then open the arrow beside **Run all**. Choose **Through** or **From** to include the focused cell and the code above or below it. You can also clear the selection and check individual cells. Confirm to save only the checked drafts and execute them in page order. The list skips Markdown and blank cells.
+
+**Stop on error** is on by default in this dialog. Uncheck it to continue after errors. Clicking **Run all** directly saves all drafts on the page and continues after errors. If a pending cell in a reviewed selection changes, moves or disappears, the sequence stops so you can review it again.
+
+- Expand **Run queue** to see progress. **Skip** removes a pending step from the batch. **Stop after this cell** lets the current step finish.
+- **Cancel queued run** withdraws a waiting panel request while earlier jobs continue. Withdrawing the current step of a batch also stops the remaining steps. **Interrupt** stops running code and can affect other users of a shared kernel.
+
 ### Check progress and revisit a run
 
 You can submit several different cells in succession. **Preparing** covers connection and project setup. **Queued** means another request is ahead of this one. **Running** means the request has been sent to the kernel. The result shows execution time, server and kernel ID. Wait time includes preparation and queueing. Waits under 100 ms are visible in history. After switching servers or kernels, check the original environment shown next to older results.
@@ -80,11 +89,30 @@ Click a pandas DataFrame to open a read-only table. After running a single name 
 - Page through rows and columns independently. Expand the table or copy the visible page with headers and index. Sorting and filtering preserve the original index and leave the variable unchanged.
 - Long values are shortened and large pages may shrink. Sorting and filtering together can scan up to 100,000 values, subject to a text limit. If you hit the limit, remove sorting, filter just one column or page through the original table.
 
+### Check data quality
+
+In **Variables**, open a pandas DataFrame and click **Data quality** at the top right of the table. This inspects the original frame in the kernel, independent of the table filter and sort order. Closing the dialog preserves the table view. Inspection leaves the frame and execution counter unchanged and keeps results out of automatic agent context.
+
+- **Columns** shows the missing percentage, distinct non-missing count and distribution for each column. Expand a numeric column for its mean, median, quartiles, histogram and outlier count. Values below Q1 − 1.5 × IQR or above Q3 + 1.5 × IQR are flagged, where IQR is the difference between the upper and lower quartiles. Expand a categorical column for up to five frequent values and their counts.
+- **Correlations** ranks column pairs by the absolute value of Pearson’s r. Each pair uses only rows with two finite values. The paired count appears as `n`. A dash indicates fewer than two pairs or a constant column. Use **Compare with** to keep one column selected as you page through other numeric columns.
+
+For frames over 10,000 rows, all statistics use an evenly spaced sample of 10,000 rows. Wide frames show up to 10 columns per page. Infinite values are counted separately and excluded from numeric summaries. Unsupported objects are flagged. Very large text columns may exceed the analysis limit. Click **Refresh analysis** after editing data in another client.
+
 ### Trace cell dependencies
 
 Click **Dependencies** at the bottom of the notebook. Choose a cell number to see its inputs, direct consumers and indirectly affected cells. Click a linked number to jump to its source. Orange dots mark cells worth checking before rerunning.
 
+Click **Rerun with dependents** to preselect this cell and its direct and indirect consumers. Review the checked cells, especially any that write files or have other side effects. Check additional cells if you need to set up upstream variables, then click **Run selected**.
+
 Analysis runs locally on the current page’s Python code in document order, including unsaved drafts. It never runs cells automatically. Dynamic code, variables from other pages and out-of-order execution can make the result incomplete.
+
+### Browse and transfer remote files
+
+Click the folder at the bottom and browse **Project files** on the active server. Click a filename to preview UTF-8 text or open a separate copy of a `.ipynb` notebook. Right-click a file or click **⋯** to download it. To upload, enter the destination folder and click **Upload file**. Existing files are protected. Use the toolbar’s import action for `.ipynb` files.
+
+For example, open `data/raw`, upload `traffic.csv` and choose **⋯ → Insert Python code**. This adds a pandas reader at the end of the notebook. Review the path, dependencies and variable names before running it. Adjust the project-relative path if you changed the working directory manually. This action is hidden for shared and non-Python kernels.
+
+Each directory shows up to 500 entries and omits hidden paths. Upload, download and text preview support files up to 8 MiB. Text previews show the first 16 KiB and stay out of automatic agent context.
 
 ### Quote a run
 

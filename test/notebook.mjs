@@ -15,12 +15,14 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { JupyterTasks } from '../lib/tasks.js'
+import { RemoteProjects } from '../lib/projects.js'
 import { NotebookActivity } from '../lib/activity.js'
 import { Notebooks, OutputRenderer, renderableOutputs } from '../lib/notebook.js'
 import { TASK_ROUTE, ASSET_ROUTE, DOWNLOAD_ROUTE, NOTEBOOK_ROUTE, STREAM_ROUTE, registerNotebookRoutes } from '../lib/routes.js'
 import { AssetStore } from '../lib/assets.js'
 import { variableQuery, readVariables } from '../lib/variables.js'
 import { tableQuery, readTable } from '../lib/table.js'
+import { profileQuery, readProfile } from '../lib/profile.js'
 
 let passed = 0
 const failures = []
@@ -136,6 +138,31 @@ const notebooks = new Notebooks({ directory, execute: fake.runtime.execute, kern
 notebooks.setKernelAction(async (action) => `kernel ${action} done`)
 
 console.log('notebook model')
+
+await check('DSH environment directories are live, required for local files and independent of project identity', async () => {
+  const root = mkdtempSync(path.join(directory, 'environment-'))
+  const workspaces = () => [{ id: 'project', path: root, defaultEnvironmentId: 'env', sessionIds: ['a', 'b'] }]
+  let current = mkdtempSync(path.join(root, 'data-'))
+  const model = new Notebooks({
+    directory: root, workspaces,
+    environmentDirectory(id) { assert.equal(id, 'env'); return current },
+  })
+  try {
+    const key = model.projectKey('a')
+    const file = 'reports/analysis.ipynb'
+    await model.command('a', { action: 'newNotebook', path: file })
+    assert.equal(JSON.parse(readFileSync(path.join(current, file), 'utf8')).nbformat, 4)
+    assert.deepEqual(model.folders('b', ''), { root: current, folders: ['reports'] })
+    current = mkdtempSync(path.join(root, 'other-'))
+    assert.deepEqual(model.folders('a', ''), { root: current, folders: [] })
+    for (current of [undefined, '', 'relative']) {
+      assert.equal(model.projectKey('b'), key)
+      assert.throws(() => model.folders('a', ''), /Workspace directory is unavailable/)
+      await assert.rejects(model.command('a', { action: 'newNotebook', path: 'blocked.ipynb' }), /Workspace directory is unavailable/)
+      assert.equal(model.snapshot('b').notebook, 'analysis')
+    }
+  } finally { model.dispose() }
+})
 
 await check('project documents survive restart, share changes and keep kernel and activity ownership', async () => {
   const root = mkdtempSync(path.join(directory, 'workspace-'))
@@ -796,6 +823,121 @@ await check('run all executes code cells in order and leaves prose and blanks al
   assert.equal(view.cells[3].id, last.cells[3].id)
 })
 
+function reviewedPlan(view, ids = view.cells.map(cell => cell.id)) {
+  return { action: 'runPlan', notebookId: view.notebookId, revision: view.revision, server: view.server,
+    ids, stopOnError: true }
+}
+
+await check('a reviewed run saves only selected drafts and executes in document order after complete validation', async () => {
+  const session = 'reviewed-selection'
+  const add = (source, kind) => sequenced.command(session, { action: 'addCell', kind, source })
+  await add('unrelated()')
+  await add('Notes', 'markdown')
+  const view = await add('print(n)')
+  const [a, b, md, c] = view.cells
+  const draft = { id: a.id, base: '', source: 'n = 7' }
+  const plan = { ...reviewedPlan(view, [c.id, a.id]), drafts: [draft] }
+  sequence.length = 0
+  for (const invalid of [
+    { notebookId: 'other' }, { server: 'other' }, { revision: view.revision - 1 }, { projectRoot: 'previous' },
+    { ids: [] }, { ids: [a.id, a.id] }, { ids: [a.id, md.id] }, { ids: [a.id, 'missing'] },
+    { drafts: [] }, { drafts: [draft, draft] }, { drafts: [draft, { id: b.id, source: 'x', base: b.source }] },
+    { drafts: [draft, { id: c.id, source: 'x', base: 'stale' }] },
+  ]) await assert.rejects(sequenced.command(session, { ...plan, ...invalid }))
+  assert.deepEqual(sequence, [])
+  assert.equal(sequenced.snapshot(session).cells[0].source, '')
+  const finished = whenSettled(sequenced, session)
+  await sequenced.command(session, plan)
+  await finished
+  assert.deepEqual(sequence, ['n = 7', 'print(n)'])
+  assert.equal(sequenced.snapshot(session).cells[1].source, b.source)
+  assert.equal(sequenced.batchState(session), undefined)
+})
+
+await check('batch progress, skip and stop-after-current are guarded by page and batch identity', async () => {
+  const session = 'reviewed-queue'
+  for (const source of ['one()', 'two()', 'three()']) await sequenced.command(session, { action: 'addCell', source })
+  const view = await sequenced.view(session)
+  const ids = view.cells.slice(1).map(cell => cell.id)
+  const plan = reviewedPlan(view, ids)
+  sequence.length = 0
+  gate = new Promise(resolve => { gateOpen = resolve })
+  const events = []
+  const release = sequenced.subscribe(session, event => events.push(event))
+  try {
+    const finished = whenSettled(sequenced, session)
+    const { batch } = await sequenced.command(session, plan)
+    assert.deepEqual(batch.ids, ids)
+    assert.equal(batch.index, 0)
+    const cursor = [batch.id, 3, 0, 0].join(':')
+    assert.equal(sequenced.batchState(session, cursor), undefined)
+    const cmd = { action: 'skipRunCell', id: ids[1], batchId: batch.id, notebookId: view.notebookId }
+    for (const invalid of [{ id: ids[0] }, { id: 'missing' }, { batchId: 'stale' }, { notebookId: 'stale' }]) {
+      await assert.rejects(sequenced.command(session, { ...cmd, ...invalid }))
+    }
+    const skipped = await sequenced.command(session, cmd)
+    assert.deepEqual(skipped.batch.ids, [ids[0], ids[2]])
+    assert.deepEqual(sequenced.batchState(session, cursor), skipped.batch)
+    await assert.rejects(sequenced.command(session, cmd))
+    await assert.rejects(sequenced.command(session, { action: 'runAll' }), /finish/)
+    gateOpen()
+    await finished
+    assert.deepEqual(sequence, ['one()', 'three()'])
+    assert.deepEqual(events.filter(e => e.batchId === batch.id).map(e => e.batchIndex), [0, 1])
+    gate = new Promise(resolve => { gateOpen = resolve })
+    const next = whenSettled(sequenced, session)
+    const started = await sequenced.command(session, { action: 'runAll' })
+    const stop = { action: 'stopRunAll', notebookId: view.notebookId, batchId: batch.id }
+    await assert.rejects(sequenced.command(session, stop))
+    const stopping = await sequenced.command(session, { ...stop, batchId: started.batch.id })
+    assert.equal(stopping.batch.stopping, true)
+    assert.deepEqual(sequenced.batchState(session, [started.batch.id, 3, 0, 0].join(':')), stopping.batch)
+    gateOpen()
+    await next
+    assert.deepEqual(sequence, ['one()', 'three()', 'one()'])
+    assert.equal((await sequenced.view(session)).batch, undefined)
+  } finally { gateOpen(); release() }
+})
+
+await check('a pending cell edited in another window stops the reviewed selection', async () => {
+  const session = 'reviewed-stale'
+  await sequenced.command(session, { action: 'addCell', source: 'first()' })
+  const view = await sequenced.command(session, { action: 'addCell', source: 'after()' })
+  const ids = view.cells.slice(1).map(cell => cell.id)
+  const finished = whenSettled(sequenced, session)
+  sequence.length = 0
+  gate = new Promise(resolve => { gateOpen = resolve })
+  let reason
+  const off = sequenced.subscribe(session, event => { if (event.reason) reason = event.reason })
+  try {
+    await sequenced.command(session, reviewedPlan(view, ids))
+    await sequenced.command(session, { action: 'updateCell', id: ids[1], source: 'unreviewed()' })
+    gateOpen()
+    await finished
+    assert.equal(reason, 'changed')
+    assert.deepEqual(sequence, ['first()'])
+  } finally { gateOpen(); off() }
+})
+
+await check('a reviewed sequence can stop on any failure and always stops on a withdrawn request', async () => {
+  for (const [status, stop, count] of [['error', false, 2], ['error', true, 1], ['timeout', true, 1], ['cancelled', false, 1]]) {
+    const session = 'plan-failure-' + status + stop
+    const calls = []
+    const model = new Notebooks({ directory, execute: async (_, source) => {
+      calls.push(source)
+      return { status, outputs: [] }
+    } })
+    try {
+      await model.command(session, { action: 'addCell', source: 'broken()' })
+      const view = await model.command(session, { action: 'addCell', source: 'after()' })
+      const finished = whenSettled(model, session)
+      await model.command(session, { ...reviewedPlan(view, view.cells.slice(1).map(cell => cell.id)), stopOnError: stop })
+      await finished
+      assert.equal(calls.length, count)
+    } finally { model.dispose() }
+  }
+})
+
 await check('a sequence announces itself while it runs, and only one can run', async () => {
   const session = 'run-all-flag'
   const seen = []
@@ -1409,6 +1551,94 @@ await check('preparation, queue and execution share one running lock and track t
     off()
     model.dispose()
   }
+})
+
+await check('cancelQueued validates the visible run and never fabricates kernel output or an execution', async () => {
+  const session = 'phase-cancel'
+  const activity = new NotebookActivity()
+  const events = []
+  let pending, withdrawals = 0
+  const model = connectedModel(fakeConnections([LOCAL]), {
+    activity,
+    execute: (_, code, { onPhase }) => new Promise(resolve => {
+      pending = { resolve, onPhase }
+      onPhase('queued', Date.now(), () => {
+        withdrawals++
+        resolve({ status: 'cancelled', executionCount: null, durationMs: null, outputs: [] })
+        return true
+      })
+    }),
+  })
+  const off = model.subscribe(session, event => events.push(event))
+  try {
+    const { notebookId, cells: [{ id }] } = await model.view(session)
+    const run = () => model.command(session, { action: 'runCell', id, source: 'a = 123' })
+    const [queued] = (await run()).cells
+    const cancel = { action: 'cancelQueued', notebookId, id, ifRevision: queued.rev }
+    assert.equal(queued.canCancel, true)
+    assert.equal(events.at(-1).cell.canCancel, true)
+    assert.equal(queued.phase, 'queued')
+    await assert.rejects(model.command(session, { ...cancel, notebookId: 'elsewhere' }), /Notebook changed/)
+    await assert.rejects(model.command(session, { ...cancel, ifRevision: undefined }), /Cell changed/)
+    assert.equal(withdrawals, 0)
+    const [result] = (await model.command(session, cancel)).cells
+    assert.equal(result.status, 'cancelled')
+    assert.equal(result.phase, undefined)
+    assert.equal(result.canCancel, undefined)
+    assert.equal(result.executionCount, null)
+    assert.equal(result.durationMs, null)
+    assert.ok(result.waitMs >= 0)
+    assert.equal(result.source, 'a = 123')
+    assert.equal(result.unexecuted, true)
+    assert.deepEqual(result.outputs, [])
+    assert.equal(events.at(-1).settled, true)
+    assert.equal(events.at(-1).cell.status, 'cancelled')
+    assert.deepEqual(model.runHistory(session, notebookId, id).history, [])
+    assert.deepEqual(activity.drain(session).map(note => note.status), ['cancelled'])
+    const [next] = (await run()).cells
+    await assert.rejects(model.command(session, cancel), /Cell changed/)
+    pending.onPhase('executing')
+    await assert.rejects(model.command(session, { ...cancel, ifRevision: next.rev }), /Cell changed/)
+    const [sent] = (await model.view(session)).cells
+    assert.equal(sent.canCancel, undefined)
+    await assert.rejects(model.command(session, { ...cancel, ifRevision: sent.rev }), /no longer waiting/)
+    assert.equal(withdrawals, 1)
+    pending.resolve({ status: 'ok', executionCount: 1, outputs: [] })
+    await model.idle(session)
+    assert.equal((await model.view(session)).cells[0].status, 'ok')
+  } finally {
+    off()
+    model.dispose()
+  }
+})
+
+await check('a queued tool call cannot be withdrawn using a panel command', async () => {
+  const session = 'phase-tool'
+  let finish, withdrawals = 0
+  const withdraw = () => { withdrawals++; return false }
+  const model = connectedModel(fakeConnections([LOCAL]), {
+    execute: (_, code, { onPhase }) => new Promise(resolve => {
+      finish = resolve
+      onPhase('queued', Date.now(), withdraw)
+    }),
+  })
+  try {
+    const { notebookId, cells: [{ id }] } = await model.view(session)
+    const tool = model.runCellNow(session, id)
+    const agent = model.beginAgentRun(session, 'pass')
+    agent.onPhase('queued', Date.now(), withdraw)
+    for (const cell of (await model.view(session)).cells) {
+      assert.equal(cell.phase, 'queued')
+      assert.equal(cell.canCancel, undefined)
+      await assert.rejects(model.command(session, {
+        action: 'cancelQueued', notebookId, id: cell.id, ifRevision: cell.rev,
+      }), /no longer waiting/)
+    }
+    assert.equal(withdrawals, 0)
+    agent.finish({ status: 'ok', outputs: [] })
+    finish({ status: 'ok', outputs: [] })
+    assert.equal((await tool).status, 'ok')
+  } finally { model.dispose() }
 })
 
 await check('agent cells report retried timing and explicit remote provenance, never replay a live phase', async () => {
@@ -2689,6 +2919,158 @@ await check('variable and table probes reject invalid identifiers, oversized req
   assert.throws(() => readTable('malformed private result', 2048), error => !error.message.includes('private result'))
 })
 
+await check('profiles take a bounded window and a single identifier, never a Python expression or custom sample', () => {
+  for (const patch of [{ name: 'df.head()' }, { name: undefined }, { name: 'x\n' }, { columnFrom: 0 },
+    { columnCount: 13 }, { columnCount: 0 }, { columnCount: '3' }, { compareColumn: 1.5 },
+    { compareColumn: false }, { compareColumn: Number.MAX_SAFE_INTEGER + 1 }]) {
+    assert.throws(() => profileQuery({ name: 'df', ...patch }))
+  }
+  const query = profileQuery({ name: '质量表', columnFrom: 3, columnCount: 12, compareColumn: 1,
+    maxRows: 999999, search: 'sensitive', code: 'do_not_eval()' }, 1200)
+  assert.equal(query.budget, 1200)
+  assert.doesNotMatch(query.expression, /sensitive|do_not_eval|999999/)
+  assert.equal(profileQuery({ name: 'df' }, 1000000).budget, 65536)
+})
+
+await check('profile replies validate sample, positions, counts, quartiles, histograms and pairwise results', () => {
+  const read = (data, budget = 4096) => readProfile("'" + Buffer.from(JSON.stringify(data)).toString('hex') + "'", budget)
+  const numeric = { count: 3, min: 5, q1: 5, median: 5, q3: 5, max: 5, mean: 5, bins: [3], outliers: 0 }
+  const x = { name: 'dup', position: 2, dtype: 'int64', missing: 1, unique: 1, unsupported: 0, nonfinite: 0, numeric }
+  const y = { ...x, position: 3 }
+  const pair = { a: 2, b: 3, n: 3, r: null }
+  const profile = { shape: [4, 4], rows: 4, columnFrom: 2, columns: [x, y], correlations: [pair] }
+  assert.deepEqual(read(profile), { status: 'ok', profile })
+  const top = { ...x, numeric: undefined, dtype: 'object', top: [['abc', 3]] }
+  const compare = { ...profile, comparison: { position: 1, name: 'outside' },
+    columns: [top, y], correlations: [{ ...pair, a: 1 }] }
+  assert.deepEqual(read(compare).profile.columns[0].top, top.top)
+  for (const status of ['too_large', 'limit', 'changed', 'not_found', 'not_dataframe']) {
+    assert.deepEqual(read({ status }), { status })
+  }
+  for (const patch of [
+    { rows: 3 }, { shape: [4, 2] }, { columnFrom: 0 }, { raw: 'secret' }, { comparison: { position: 7, name: 'x' } },
+    { correlations: [] }, { correlations: [pair, pair] },
+    ...[{ r: 2 }, { r: 0, n: 1 }, { n: 4 }, { b: 2 }, { a: 1 }, { x: 'secret' }].map(bad => ({ correlations: [{ ...pair, ...bad }] })),
+    ...[{ position: 1 }, { unique: 4 }, { unsupported: 1 }, { missing: -1 }, { name: 'x'.repeat(195) },
+      { preview: 'secret' }, { numeric: { ...numeric, bins: [2] } }, { numeric: { ...numeric, q3: 2 } },
+      { numeric: { ...numeric, outliers: 4 } }].map(bad => ({ columns: [{ ...x, ...bad }, y] })),
+  ]) assert.throws(() => read({ ...profile, ...patch }), /Invalid DataFrame profile/)
+  for (const bad of [[['x', 4]], [['x', 0]], [[{}, 1]], [['x', 2], ['y', 2]]]) {
+    assert.throws(() => read({ ...compare, columns: [{ ...top, top: bad }, y] }))
+  }
+  assert.throws(() => read(profile, 20))
+  assert.throws(() => read({ status: 'limit', debug: 'secret' }), e => !e.message.includes('secret'))
+  assert.throws(() => readProfile('private traceback', 4096), e => !e.message.includes('private traceback'))
+})
+
+await check('project files stay scoped to the active page and project without sending data to the model', async () => {
+  const sessionId = 'route-files'
+  const { activity, notes } = noteRecorder()
+  const root = '项目 #1'
+  const calls = []
+  let reply
+  const client = { json: async (url, init) => {
+    calls.push([url, init])
+    return reply(url, init)
+  } }
+  const projects = new RemoteProjects({ settingsFor: () => ({}), client: () => client }, () => root)
+  const model = connectedModel(fakeConnections([LOCAL, REMOTE]), { activity, projects })
+  const { notebookId, server, revision } = await model.view(sessionId)
+  const reads = fake.kernelQueries.length
+  const routes = []
+  registerNotebookRoutes({ inject: (_, fn) => fn(childContext({ fetch: { register: def => routes.push(def) } })) },
+    { notebooks: model })
+  const endpoint = routes.find(entry => entry.path === NOTEBOOK_ROUTE)
+  const request = async patch => {
+    const result = await endpoint.fetch(new Request('http://localhost' + NOTEBOOK_ROUTE, {
+      method: 'POST', body: JSON.stringify({ action: 'projectFiles', mode: 'list', sessionId, notebookId, server, root, path: '', ...patch }),
+    }))
+    assert.equal(result.headers.get('cache-control'), 'no-store')
+    return result.json()
+  }
+  try {
+    for (const patch of [{ server: REMOTE.url }, { notebookId: 'old' }, { root: 'other' }, { mode: 'delete' },
+      { mode: 'upload', path: 'file.ipynb', content: 'YQ==' }, { mode: 'upload', path: 'file', content: '%garbage' },
+      { mode: 'download', path: '' }, ...[true, '.', '../x', '..', 'x/../y', '/abs', 'a//b', '.keys', 'x/.keys',
+        'a/b/', 'a\\b', 'x\0', 'a:b', '%2E%2E%2Fsecret', 'a'.repeat(513)].map(path => ({ path }))]) {
+      assert.ok((await request(patch)).error)
+    }
+    assert.equal(calls.length, 0)
+    reply = () => { throw Object.assign(new Error('private error body'), { status: 403 }) }
+    assert.deepEqual(await request({}), { error: 'Jupyter file request failed (HTTP 403).' })
+    calls.length = 0
+    reply = () => ({ type: 'directory', content: [
+      { type: 'file', name: 'v.csv', size: 8, content: 'private' }, { type: 'directory', name: 'd' },
+      { type: 'file', name: '.hidden' }, { type: 'file', name: 'dir/a' }, { type: 'notebook', name: 'n.ipynb' },
+    ] })
+    assert.deepEqual((await request({ path: 'a&b' })).entries, [
+      { type: 'directory', name: 'd', size: null }, { type: 'notebook', name: 'n.ipynb', size: null },
+      { type: 'file', name: 'v.csv', size: 8 },
+    ])
+    assert.equal(calls[0][0], '/api/contents/' + encodeURIComponent(root) + '/a%26b?content=1&type=directory')
+    reply = () => ({ type: 'directory', content: Array.from({ length: 501 }, (_, n) => ({ name: 'a' + n, type: 'file' })) })
+    const listing = await request({})
+    assert.equal(listing.entries.length, 500)
+    assert.equal(listing.truncated, true)
+    const prefix = 'x'.repeat(16383)
+    const encoded = Buffer.from(prefix + '界').toString('base64')
+    const file = content => ({ type: 'file', format: 'base64', content })
+    reply = url => url.endsWith('?content=0') ? { type: 'file' } : file(encoded + '\n')
+    assert.deepEqual(await request({ mode: 'preview', path: 'a' }), { text: prefix, truncated: true })
+    assert.deepEqual(await request({ mode: 'download', path: 'a' }), { content: encoded })
+    reply = () => file('/w==')
+    assert.match((await request({ mode: 'preview', path: 'a' })).error, /UTF-8/)
+    reply = () => ({ type: 'file', size: 8 * 1024 * 1024 + 1 })
+    const before = calls.length
+    assert.match((await request({ mode: 'download', path: 'a' })).error, /8 MiB/)
+    assert.equal(calls.length, before + 1, 'oversized file rejected before reading its bytes')
+    assert.equal(fake.kernelQueries.length, reads)
+    assert.equal(model.revision(sessionId), revision)
+    assert.deepEqual(notes, [])
+    const insert = { action: 'addCell', source: 'load()', projectRoot: 'old', server, notebookId }
+    await assert.rejects(model.command(sessionId, insert), /project changed/)
+    reply = async () => {
+      await model.command(sessionId, { action: 'newNotebook', notebook: 'other' })
+      return { type: 'directory', content: [{ type: 'file', name: 'private' }] }
+    }
+    const stale = await request({})
+    assert.match(stale.error, /project changed/)
+    assert.doesNotMatch(JSON.stringify(stale), /private/)
+  } finally { model.dispose() }
+})
+
+await check('project uploads only PUT to a temporary name, refuse conflicts and clean up abandoned transfers', async () => {
+  const session = 'project-uploads'
+  const calls = []
+  let root = 'project'
+  let change = false
+  const client = { json: async (url, { method = 'GET', json } = {}) => {
+    calls.push({ method, url, json })
+    if (method === 'GET') throw Object.assign(new Error('missing'), { status: 404 })
+    if (method === 'PUT' && change) root = 'different'
+    if (method === 'PATCH') throw Object.assign(new Error('File already exists'), { status: 409 })
+  } }
+  const projects = new RemoteProjects({ settingsFor: () => ({}), client: () => client }, () => root)
+  const model = connectedModel(fakeConnections([LOCAL]), { projects })
+  const { server, notebookId } = await model.view(session)
+  const send = () => model.projectFiles(session, { mode: 'upload', server, root, notebookId, path: 'data/report.csv', content: 'YQ==' })
+  try {
+    const first = send()
+    await assert.rejects(send(), /already in progress/)
+    await assert.rejects(first, /already exists/)
+    assert.deepEqual(calls.map(c => c.method), ['GET', 'PUT', 'PATCH', 'DELETE'])
+    assert.match(calls[1].url, /^\/api\/contents\/project\/data\/dsh-upload-.+\.tmp$/)
+    assert.equal(calls[2].url, calls[1].url)
+    assert.equal(calls[2].json.path, 'project/data/report.csv')
+    assert.equal(calls[3].url, calls[1].url)
+    calls.length = 0
+    change = true
+    await assert.rejects(send(), /project changed/)
+    assert.deepEqual(calls.map(c => c.method), ['GET', 'PUT', 'DELETE'])
+    assert.equal(calls[2].url, calls[1].url)
+  } finally { model.dispose() }
+})
+
 await check('inspection stays outside the cell and note paths and rejects stale pages and stale kernel results', async () => {
   const sessionId = 'route-inspector'
   const { activity, notes } = noteRecorder()
@@ -2700,10 +3082,11 @@ await check('inspection stays outside the cell and note paths and rejects stale 
     assert.equal(session, sessionId)
     calls.push(options)
     assert.equal(options.isCurrent(), true)
-    if (options.search === 'switch') {
+    if (options.search === 'switch' || options.name === 'switch_page') {
       await model.command(session, { action: 'newNotebook', notebook: 'other' })
       assert.equal(options.isCurrent(), false)
     }
+    if (options.mode === 'profile') return { status: 'ok', profile: { marker: 'private profile' }, kernelId: kernel.id, server }
     return { status: 'ok', variables: [{ name: 'sensitive', type: 'list' }], total: 1, kernelId: kernel.id, server }
   }
   registerNotebookRoutes({ inject: (_, fn) => fn(childContext({ fetch: { register: def => routes.push(def) } })) },
@@ -2730,10 +3113,20 @@ await check('inspection stays outside the cell and note paths and rejects stale 
     assert.equal(calls[0].source, undefined)
     assert.equal(calls[0].expectedKernelId, kernel.id)
     assert.equal(calls[0].search, 'a.b')
+    const profile = { mode: 'profile', name: 'df', columnFrom: 11, columnCount: 5, compareColumn: 2 }
+    const response = await request({ ...profile, from: 10, search: 'ignored', filterColumn: 7, preview: true, code: 'ignored' })
+    assert.deepEqual(response, { status: 'ok', profile: { marker: 'private profile' }, kernelId: kernel.id, server })
+    const { isCurrent, ...options } = calls.at(-1)
+    assert.equal(isCurrent(), true)
+    assert.deepEqual(options, { ...profile, server, expectedKernelId: kernel.id })
+    assert.deepEqual(await request({ ...profile, kernelId: 'old' }), { status: 'changed' })
+    assert.ok(!JSON.stringify(await model.view(sessionId)).includes('private profile'))
     assert.equal((await model.view(sessionId)).revision, revision)
     assert.deepEqual(notes, [])
     assert.deepEqual(await request({ kernelId: 'outdated' }), { status: 'changed' })
     assert.deepEqual(await request({ search: 'switch' }), { status: 'changed' })
+    await model.command(sessionId, { action: 'switchNotebook', notebook: 'main' })
+    assert.deepEqual(await request({ ...profile, name: 'switch_page' }), { status: 'changed' })
   } finally { model.dispose() }
 })
 

@@ -220,7 +220,8 @@ class ConnectionStub extends Service {
 }
 class WorkspacesStub extends Service {
   constructor(ctx) { super(ctx, 'workspaceRegistry') }
-  list() { return [{ id: 'workspace-test', path: testHome, sessionIds: ['a', 'b'] }] }
+  environments = { mainDirectory(id) { assert.equal(id, 'env-test'); return testHome } }
+  list() { return [{ id: 'workspace-test', defaultEnvironmentId: 'env-test', sessionIds: ['a', 'b'] }] }
 }
 async function setVisible(sessionId, visible, sequence = 1) {
   const route = routes.get('/api/jupyterlab/notebook')

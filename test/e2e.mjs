@@ -274,6 +274,34 @@ await check('a local project notebook keeps its versioned DSH copy across chats 
   } finally { model.dispose() }
 })
 
+await check('project file transfers work before kernel startup and protect existing files', async () => {
+  const session = 'file-browser-' + Date.now()
+  const projects = new RemoteProjects(runtime, () => undefined)
+  const model = new Notebooks({
+    projects, servers: () => ({ default: runtime.defaultServer(), servers: runtime.servers() }),
+  })
+  try {
+    const { server, notebookId, remote: { root } } = await model.view(session)
+    const files = (mode, path, content) => model.projectFiles(session, { server, notebookId, root, mode, path, content })
+    assert.equal((await files('list', '')).missing, true)
+    const name = '访客 #1 & 2%.csv'
+    const text = '日期,人次\n2026-01-01,42\n'.repeat(100)
+    const encoded = Buffer.from(text).toString('base64')
+    assert.deepEqual(await files('upload', name, encoded), { ok: true })
+    assert.deepEqual((await files('list', '')).entries, [{ name, type: 'file', size: Buffer.byteLength(text) }])
+    await assert.rejects(files('upload', name, 'Yg=='), /already exists/)
+    assert.deepEqual(await files('preview', name), { text, truncated: false })
+    assert.deepEqual(await files('download', name), { content: encoded })
+    await projects.prepare(server, root)
+    const binary = Buffer.from([0, 1, 2, 253, 254, 255]).toString('base64')
+    await files('upload', 'data/raw/example.bin', binary)
+    assert.equal((await files('list', 'data/raw')).entries[0].name, 'example.bin')
+    assert.deepEqual(await files('download', 'data/raw/example.bin'), { content: binary })
+    await assert.rejects(files('preview', 'data/raw/example.bin'), /UTF-8/)
+    assert.equal(await runtime.sessionKernel(session), undefined)
+  } finally { model.dispose() }
+})
+
 await check('remote projects isolate sessions, verify cwd and protect external edits', async () => {
   const session = 'project-' + Date.now()
   const projects = new RemoteProjects(runtime, (id, server) => model.projectSelection(id, server))
@@ -301,6 +329,10 @@ await check('remote projects isolate sessions, verify cwd and protect external e
     assert.equal(remote.status, 'saved', remote.error)
     const original = await projects.open(server, remote.path)
     assert.match(String(original.cells[0].source), /x = 1/)
+    const download = await model.projectFiles(session, { ...target, mode: 'download', path: remote.path.slice(root.length + 1) })
+    // A notebook model can join source lines, whereas a file download preserves the on-disk array.
+    const raw = JSON.parse(Buffer.from(download.content, 'base64').toString('utf8'))
+    assert.equal([].concat(raw.cells[0].source).join(''), [].concat(original.cells[0].source).join(''))
     await edit('x = 2')
     const save = copy => model.command(session, { action: 'saveRemote', ...target, copy })
     assert.equal((await save()).remote.status, 'saved')
@@ -664,6 +696,90 @@ if "pd" in globals():
   assert.equal(after.executionCount, before.executionCount + 1)
   assert.equal(summarizeOutputs(after.outputs).stdout.trim(), "[] ['x.*', '绿', 'x', 'B']")
 })
+await check('DataFrame quality counts missing, distinct and extreme values without invoking object hooks or consuming history', async () => {
+  const before = await runtime.execute(session, `
+if "pd" in globals():
+    _quality_calls = []
+    class Opaque:
+        def __hash__(self): _quality_calls.append("hash"); return 1
+        def __eq__(self, other): _quality_calls.append("eq"); return False
+        def __repr__(self): _quality_calls.append("repr"); return "sensitive-value"
+        def __str__(self): _quality_calls.append("str"); return "sensitive-value"
+        def __deepcopy__(self, memo): _quality_calls.append("copy"); return self
+    质量表 = pd.DataFrame({
+        "value": pd.array([0, 1, 2, 3, 4, 5, 6, 100, pd.NA], dtype="Int64"),
+        "other": [100, 99, 98, None, 96, 95, float("inf"), 0, 42],
+        "city": pd.Categorical(["绿", "红", None, "绿", None, "绿", "红", "绿", "绿"]),
+        "constant": 3,
+        "objects": [Opaque(), Opaque()] + [None] * 7,
+        "missing": pd.array([pd.NA] * 9, dtype="Float64"),
+    }, index=["sensitive-index"] * 9)
+    质量表.columns = ["值", "值", "颜色", "常数", "对象", "空"]
+    质量表.attrs["meta"] = Opaque()
+    _long_text = pd.DataFrame({"text": ["x" * 1024] * 9000})
+    _quality_calls.clear()
+    print("has pandas")
+    _quality_names = set(globals())
+`)
+  assert.equal(before.status, 'ok')
+  if (!summarizeOutputs(before.outputs).stdout.includes('has pandas')) return
+  const read = options => runtime.variables(session, { mode: 'profile', expectedKernelId: firstKernel, name: '质量表', ...options })
+  const result = await read()
+  assert.equal(result.status, 'ok')
+  assert.equal(result.kernelId, firstKernel)
+  assert.doesNotMatch(JSON.stringify(result), /sensitive-|_quality_calls/)
+  const { shape, rows, columns, correlations } = result.profile
+  assert.deepEqual(shape, [9, 6])
+  assert.equal(rows, 9)
+  assert.deepEqual(columns.map(c => [c.position, c.name]), [[1, '值'], [2, '值'], [3, '颜色'], [4, '常数'], [5, '对象'], [6, '空']])
+  const [x, y, city, constant, objects, blank] = columns
+  assert.deepEqual([x.missing, x.unique, x.numeric.count, x.numeric.outliers], [1, 8, 8, 1])
+  assert.deepEqual([x.numeric.min, x.numeric.q1, x.numeric.median, x.numeric.q3, x.numeric.max, x.numeric.mean],
+    [0, 1.75, 3.5, 5.25, 100, 15.125])
+  assert.deepEqual(x.numeric.bins, [7, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+  assert.deepEqual([y.missing, y.nonfinite, y.numeric.count], [1, 1, 7])
+  assert.deepEqual([city.missing, city.unique, city.top], [2, 2, [['绿', 5], ['红', 2]]])
+  assert.deepEqual(constant.numeric.bins, [9])
+  assert.deepEqual([objects.missing, objects.unsupported, objects.unique, objects.top], [7, 2, null, undefined])
+  assert.deepEqual([blank.missing, blank.unique, blank.numeric], [9, 0, undefined])
+  const pair = correlations.find(({ a, b }) => a === 1 && b === 2)
+  assert.equal(pair.n, 6, 'pairwise finite rows only')
+  assert.ok(Math.abs(pair.r + 1) < 1e-10)
+  assert.equal(correlations.find(({ a, b }) => a === 1 && b === 4).r, null)
+  const { profile } = await read({ columnFrom: 2, columnCount: 1, compareColumn: 1 })
+  assert.deepEqual(profile.comparison, { position: 1, name: '值' })
+  assert.deepEqual(profile.columns, [y])
+  assert.deepEqual(profile.correlations, [pair])
+  assert.equal((await read({ compareColumn: 3 })).status, 'changed')
+  assert.equal((await read({ columnFrom: 7 })).status, 'changed')
+  assert.equal((await read({ name: '_long_text' })).status, 'too_large')
+  const after = await runtime.execute(session, `
+assert not _quality_calls
+assert not [k for k in globals() if k not in _quality_names and not k.startswith("_")]
+assert 质量表.iloc[7, 0] == 100 and 质量表.iloc[8, 0] is pd.NA
+`)
+  assert.equal(after.status, 'ok')
+  assert.equal(after.executionCount, before.executionCount + 1)
+})
+await check('quality inspection bounds samples, preserves empty frames and rejects stale targets', async () => {
+  const read = (name, options) => runtime.variables(session, { mode: 'profile', expectedKernelId: firstKernel, name, ...options })
+  assert.equal((await read('items')).status, 'not_dataframe')
+  assert.equal((await read('missing_name')).status, 'not_found')
+  assert.equal((await read('df_large', { expectedKernelId: 'old' })).status, 'changed')
+  if (!(await runtime.variables(session, { name: 'df_empty' })).total) return // pandas is optional on the test server
+  const empty = await read('df_empty')
+  assert.deepEqual(empty.profile.shape, [0, 0])
+  assert.deepEqual(empty.profile.columns, [])
+  const { profile } = await read('df_large')
+  assert.deepEqual(profile.shape, [100001, 1])
+  assert.equal(profile.rows, 10000)
+  const [column] = profile.columns
+  assert.equal(column.unique, profile.rows)
+  assert.equal(column.numeric.min, 0)
+  assert.equal(column.numeric.max, 100000)
+  assert.equal(column.numeric.bins.reduce((a, b) => a + b, 0), profile.rows)
+  assert.ok(JSON.stringify(profile).length <= 20000)
+})
 await check('a running cell cannot be interrupted or delayed by variable inspection', async () => {
   let probe
   const run = await runtime.execute(session, 'import time\nprint("started", flush=True)\ntime.sleep(0.3)\nprint("finished")', {
@@ -703,6 +819,70 @@ await check('two panel submissions separate queue wait from execution and preser
   } finally {
     off()
     model.dispose()
+  }
+})
+await check('a reviewed run reads an uploaded file in the project and skips unrelated code', async () => {
+  const key = 'reviewed-files-' + Date.now()
+  const before = runtime.projects
+  const projects = new RemoteProjects(runtime, () => undefined)
+  const model = new Notebooks({ projects, execute: (...args) => runtime.execute(...args),
+    servers: () => ({ configured: true, default: runtime.defaultServer(), servers: runtime.servers() }) })
+  runtime.projects = projects
+  try {
+    const { notebookId, server, remote: { root } } = await model.view(key)
+    const transfer = { notebookId, server, root }
+    await model.projectFiles(key, { ...transfer, mode: 'upload', path: 'sample.csv',
+      content: Buffer.from('price\n21\n').toString('base64') })
+    const reader = 'from pathlib import Path\nprice = int(Path("sample.csv").read_text().splitlines()[1])'
+    await model.command(key, { action: 'addCell', notebookId, server, projectRoot: root, source: reader })
+    await model.command(key, { action: 'addCell', source: 'raise RuntimeError("not selected")' })
+    const { revision, cells: [, first, , last] } = await model.command(key, { action: 'addCell', source: 'print(price)' })
+    const done = new Promise(resolve => model.subscribe(key, event => {
+      if (event.type === 'runall' && !event.running) resolve()
+    }))
+    await model.command(key, { action: 'runPlan', notebookId, revision, server, ids: [first.id, last.id],
+      drafts: [{ id: last.id, base: last.source, source: 'print(price * 2)' }], stopOnError: true })
+    await done
+    const { cells } = model.snapshot(key)
+    assert.deepEqual(cells.map(cell => cell.status), ['idle', 'ok', 'idle', 'ok'])
+    assert.equal(cells[3].output.trim(), '42')
+  } finally {
+    model.dispose()
+    runtime.projects = before
+    await runtime.kernelAction(key, 'shutdown')
+  }
+})
+await check('withdrawing a queued panel cell leaves its predecessor running and consumes no execution', async () => {
+  const key = 'panel-cancel-' + Date.now()
+  const model = new Notebooks({ execute: (...args) => runtime.execute(...args) })
+  // Observe the send directly so that the second submission can queue on the
+  // same open channel without guessing the kernel startup or response time.
+  const phase = (id, expected) => new Promise(resolve => {
+    const off = model.subscribe(key, event => {
+      if (event.cell?.id === id && (event.cell.phase === expected || event.settled)) {
+        off()
+        resolve(event.cell)
+      }
+    })
+  })
+  try {
+    const { notebookId, cells: [first, second] } = await model.command(key, { action: 'addCell', source: 'withdrawn = True' })
+    const sent = phase(first.id, 'executing')
+    await model.command(key, { action: 'runCell', id: first.id, source: 'import time; time.sleep(0.1); finished = True' })
+    assert.equal((await sent).phase, 'executing')
+    const waiting = phase(second.id, 'queued')
+    await model.command(key, { action: 'runCell', id: second.id })
+    const queued = await waiting
+    assert.equal(queued.canCancel, true)
+    const { cells } = await model.command(key, { action: 'cancelQueued', notebookId, id: second.id, ifRevision: queued.rev })
+    assert.equal(cells[0].phase, 'executing')
+    assert.equal(cells[1].status, 'cancelled')
+    const proof = await runtime.execute(key, 'print(finished, "withdrawn" in globals())')
+    assert.equal(summarizeOutputs(proof.outputs).stdout, 'True False\n')
+    assert.equal(proof.executionCount, 2)
+  } finally {
+    model.dispose()
+    await runtime.kernelAction(key, 'shutdown')
   }
 })
 await check('concurrent first executions share a kernel and one execution queue', async () => {

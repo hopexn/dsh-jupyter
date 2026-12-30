@@ -248,7 +248,7 @@ async function startEchoSocket(onClose, onText) {
           // A silent peer lets us exercise cancellation. Echoing after a deliberate
           // disconnect can race the client close and cause a TCP reset on the peer.
           if (onText) {
-            onText(payload.toString())
+            onText(payload.toString(), socket)
             continue
           }
           // Echo back unmasked, fin set.
@@ -369,6 +369,57 @@ await check('phase notifications follow the kernel queue and a broken observer c
     assert.deepEqual(sent, ['', 'pass'])
     assert.deepEqual(phases.map(({ phase, sent }) => [phase, sent]), [['queued', []], ['executing', ['']]])
     assert.ok(phases[1].at >= phases[0].at)
+    assert.equal(kernel.busy, false)
+  } finally {
+    kernel.close()
+    server.close()
+  }
+})
+
+await check('withdrawing a queued cell resolves immediately without interrupting or bypassing its predecessor', async () => {
+  const sent = []
+  let release, started, cancel, tooLate, lateResult, interrupts = 0
+  const firstSent = new Promise(resolve => { started = resolve })
+  const { server, port } = await startEchoSocket(undefined, (text, socket) => {
+    const { header, content } = JSON.parse(text)
+    sent.push(content.code)
+    const reply = (channel, msg_type, content) => {
+      const data = Buffer.from(JSON.stringify({ channel, header: { msg_type }, parent_header: header, content }))
+      socket.write(Buffer.concat([Buffer.from([0x81, 126, data.length >> 8, data.length & 0xff]), data]))
+    }
+    const finish = () => {
+      reply('shell', 'execute_reply', { status: 'ok', execution_count: sent.length })
+      reply('iopub', 'status', { execution_state: 'idle' })
+    }
+    if (content.code === 'first') {
+      release = finish
+      started()
+    } else finish()
+  })
+  const client = new JupyterServerClient({ url: `http://127.0.0.1:${port}`, token: 'test' })
+  client.interruptKernel = () => { interrupts++ }
+  const kernel = new KernelConnection({ server: client, kernelId: 'withdraw' })
+  try {
+    const first = kernel.execute('first', { timeoutMs: 2000 })
+    await firstSent
+    const middle = kernel.execute('middle', { onPhase: (phase, at, withdraw) => { cancel = withdraw } })
+    const last = kernel.execute('last', { onPhase: (phase, at, withdraw) => {
+      if (phase === 'queued') tooLate = withdraw
+      else lateResult = tooLate()
+    } })
+    assert.equal(cancel(), true)
+    assert.equal(cancel(), false)
+    assert.deepEqual(await middle, { status: 'cancelled', executionCount: null, durationMs: null, outputs: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(kernel.busy, true)
+    assert.equal(lateResult, undefined)
+    assert.deepEqual(sent, ['first'])
+    release()
+    assert.equal((await first).status, 'ok')
+    assert.equal((await last).executionCount, 2)
+    assert.equal(lateResult, false)
+    assert.deepEqual(sent, ['first', 'last'])
+    assert.equal(interrupts, 0)
     assert.equal(kernel.busy, false)
   } finally {
     kernel.close()
