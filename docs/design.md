@@ -22,6 +22,10 @@
 
 | 想改的东西 | 先读 | 主要文件 / 符号 | 对应测试 |
 | --- | --- | --- | --- |
+| 上游恢复计划和错误诊断 | §4.8 | `lib/client.js`：`recoveryPlan` `Recovery` `RunPlan`；`lib/notebook.js`：`#referenceCell`；`lib/activity.js`：`referenceNote` | `test/client.mjs` `test/activity.mjs` |
+| 分轮审阅、源码检查点与实验 | §4.8 | `lib/journal.js`：`recordChange` `journalCommand`；`lib/notebook.js`：`startTurn` `journal`；`lib/client.js`：`NotebookTools` `Journal` `Experiments`；`lib/routes.js` | `test/notebook.mjs` `test/client.mjs` |
+| DataFrame 操作、代码生成及质量基线 | §4.8 | `lib/client.js`：`Recipe` `recipeCode` `ProfileComparison` | `test/client.mjs` |
+| 资源监测和静态报告 | §4.8 | `lib/variables.js`：`bindingQuery` `scalarQuery` `readScalars`；`lib/resources.js`：`resourceQuery` `readResources`；`lib/runtime.js`：`variables`；`lib/routes.js`；`lib/client.js`：`Resources` `Report` `reportText` | `test/e2e.mjs` `test/client.mjs` |
 | DataFrame 数据质量、分布、异常值与列相关性 | §2.1 §4.2 §4.6 | `lib/profile.js`：`profileQuery` `readProfile` `validProfile` `validColumn` `PROFILE` `MAX_ROWS` `MAX_COLUMNS` `MAX_TEXT_CHARS` `MAX_PROFILE_CHARS`；`lib/runtime.js`：`JupyterRuntime.variables`；`lib/routes.js`：`inspectVariables`；`lib/client.js`：`VariableBrowser` `DataGrid` `DataProfile` `profileColumn` `profileBins` `profileValue` `profileCorrelations` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 按依赖重跑、范围运行、遇错停止、批次进度与跳过待运行格 | §2.2 §3.2 §4.1 §4.6 | `lib/client.js`：`DependencyPanel` `showPlan` `RunPlan` `runBatch` `RunQueue` `applyEvent` `poll`；`lib/notebook.js`：`Notebooks.command` `runPlan` `runAll` `#beginCodeRun` `batchState` `skipRunCell` `stopRunAll`；`lib/routes.js`：`registerNotebookRoutes` | `test/notebook.mjs` `test/client.mjs` `test/e2e.mjs` |
 | 单独取消尚在内核队列等待的面板执行 | §2.2 §4.1 §4.6 | `lib/kernel.js`：`KernelConnection.execute`；`lib/runtime.js`：`JupyterRuntime.execute`；`lib/notebook.js`：`manualRuns` `cellView` `#startRun` `#phaseInto` `cancelQueued` `#settle` `#rememberRun`；`lib/activity.js`：`runEndNote`；`lib/client.js`：`Cell` `onCancelQueued` `RunQueue` `outcomeLabel` `noteLabel` | `test/transport.mjs` `test/notebook.mjs` `test/activity.mjs` `test/client.mjs` `test/e2e.mjs` |
@@ -727,6 +731,16 @@ dataUrl}`），客户端两种都认。
 
 ---
 
+### 4.8 笔记本工具和数据处理
+
+- **恢复与诊断**。`Recovery` 用 `recoveryPlan` 从目标格递归取 Python 上游，去重后按文档顺序预选。复用 `RunPlan` 和队列，确认时带上 `expectedKernelId`，宿主通过 `freshKernel` 复核后再次检查页、服务器和修订号。未启动时可先看静态计划。耗时、文件操作和训练提醒只是线索。显式引用错误时才允许附带最多 700 字符的诊断信息，`referenceNote` 保留出错源码和错误尾部，仍只在 `agent/pre-step` 交付。
+- **审阅**。`registerContextInjection` 每轮首个有效步骤调用 `Notebooks.startTurn`。只有工具发出的增删改和 `beginAgentRun` 追加的格子进入 `recordChange`。按页面和轮次记录首个旧值与最后新值，插入他人编辑时拆组。删除按逆序恢复，优先以后一格的 id 为锚点。审阅记录最多 8 组，检查点最多 5 份，实验最多 30 条，每类每页各 2 MiB（`journal.js` 的 `LIMIT`）。前两类淘汰旧项，实验满了拒绝新增。三类仅进入本地镜像，`POST journal` 按页面和分区读取，不随 view、SSE 或 ipynb 传输。
+- **写入**。`journalCommand` 校验页面 id、revision、运行状态。`reviewRound` 支持按格或整轮接受和撤销，撤销先逐项比较当前类型和源码，有冲突则整次拒绝。`checkpoint` 保存源码、顺序和身份，`restoreCheckpoint` 必须确认且先备份，`deleteCheckpoint` 移除备份。`saveExperiment` 以 runId 从 `historyRun` 取快照，独立保存参数和指标，`copyExperiment` 只允许插入完整源码，`deleteExperiment` 删除实验。`quoteExperiment` 从宿主记录生成 `reference` 的 `experiment` 分支，不附带输出或源码。源码更改仍触发正常文件保存、`notebook` 重读和 `restore` 活动。纯记录变更只更新镜像。
+- **检查内核**。沿用 `inspectVariables` 的闲置检查、页面守卫和串行通道。`variables.js` 的 `bindingQuery` 按名查最多 100 个绑定（包括模块），不返回样本。`scalarQuery` / `readScalars` 只读最多 40 个用户点名的有限数值或布尔值，跳过任意对象和不安全整数。`resources.js` 用固定脚本读取当前卷及可选 psutil、pynvml 统计，回复只取数值，最多 16 张 GPU。自动采样仅在资源页挂载时按上次响应后 10 秒发起，不启动内核。
+- **数据处理与报告**。`Recipe` 限制 20 步，`recipeCode` 用固定语句和字符串字面量生成 pandas 代码，`addCell` 复核内核后只插入。质量基线只在 `Notebook` 内存中按会话、页、服务器和内核隔离，`ProfileComparison` 按列名匹配当前窗口。报告从已保存格子生成，HTML 使用转义文本和静态表格，图片仅取符合 `CHART_ASSET` 的同源位图，总计最多 24 MiB。浏览器生成 Blob 下载，无新增路由。
+
+---
+
 ## 5. 传输与认证
 
 ### 5.1 为什么不是 `fetch`
@@ -833,6 +847,8 @@ macOS 上解析一次 `host.local` 约 5 s（`mDNSResponder` 先多播再回落 
 | `lib/variables.js` | Python 变量查询、采样和共用回复校验 | `variableQuery` `readVariables` `requireVariableName` `requireSearch` `probeExpression` `readProbe` |
 | `lib/table.js` | DataFrame 只读分页、筛选、排序与回复校验 | `tableQuery` `readTable` |
 | `lib/profile.js` | DataFrame 数据质量与数值相关性 | `profileQuery` `readProfile` `PROFILE` |
+| `lib/resources.js` | 内核所在机器的资源采样 | `resourceQuery` `readResources` |
+| `lib/journal.js` | 按轮审阅、检查点与实验记录 | `sourceEntry` `recordChange` `journalCommand` |
 | `lib/history.js` | 单格运行快照、查找和页级预算 | `rememberRun` `historyRun` `historyBytes` |
 | `lib/activity.js` | 面板活动的缓冲与交付：note 文案、批量消息、`agent/pre-step` 钩子 | `NotebookActivity` `messageForNotes` `registerContextInjection` `referenceSource` `withoutImages` |
 | `lib/workspace.js` | 项目键、本地文件和路径校验 | `workspaceKey` `listFolders` `localFile` `writeNotebook` |

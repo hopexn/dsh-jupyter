@@ -598,6 +598,29 @@ await check('manual references remain explicit, bounded and deliver once even wh
   assert.equal((await step(handler)).messages.length, 1)
 })
 
+await check('only an accepted first step starts a new agent review group', async () => {
+  const turns = []
+  const { ctx, handlerFor } = captureContext()
+  registerContextInjection(ctx, { activity: new NotebookActivity(), notebooks: { startTurn: id => turns.push(id) } })
+  const handler = handlerFor('agent/pre-step')
+  await step(handler, { step: 1, aborted: true })
+  await step(handler, { step: 1, decision: { kind: 'reject' } })
+  await step(handler, { step: 1, decision: { kind: 'enter', messages: [] } })
+  await step(handler, { step: 1 })
+  await step(handler, { step: 2 })
+  assert.deepEqual(turns, ['session-a'])
+})
+
+await check('diagnosis is explicit and leaves room for the end of the traceback', () => {
+  const activity = new NotebookActivity()
+  activity.record('s', { ...edit, type: 'reference', part: 'error', rev: 1,
+    execution: { source: 's'.repeat(900), rev: 1, status: 'error' },
+    diagnosis: 'missing df', excerpt: 't'.repeat(3000) + 'KeyError: price' }, { id: 'p', name: 'Tests', mode: 'off' })
+  const message = activity.message('s').content[0].text
+  assert.match(message, /missing df/)
+  assert.match(message, /KeyError: price/)
+})
+
 await check('quoting historical code keeps newer edits and distinguishes runs even if the kernel counter repeats', () => {
   const activity = new NotebookActivity()
   const page = { id: 'p', name: 'Tests', server: 'https://example.test' }

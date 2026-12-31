@@ -3120,6 +3120,16 @@ await check('inspection stays outside the cell and note paths and rejects stale 
     assert.equal(isCurrent(), true)
     assert.deepEqual(options, { ...profile, server, expectedKernelId: kernel.id })
     assert.deepEqual(await request({ ...profile, kernelId: 'old' }), { status: 'changed' })
+    for (const mode of ['bindings', 'scalars', 'resources']) {
+      const answer = await request({ mode, names: ['a'], code: 'ignored', preview: true })
+      assert.equal(answer.status, 'ok')
+      assert.equal(calls.at(-1).preview, undefined)
+      assert.equal(calls.at(-1).code, undefined)
+      if (mode !== 'resources') assert.deepEqual(calls.at(-1).names, ['a'])
+    }
+    const journal = await request({ action: 'journal', section: 'experiments' })
+    assert.deepEqual(journal, { notebookId, revision, experiments: [] })
+    assert.ok((await request({ action: 'journal', notebookId: 'other' })).error)
     assert.ok(!JSON.stringify(await model.view(sessionId)).includes('private profile'))
     assert.equal((await model.view(sessionId)).revision, revision)
     assert.deepEqual(notes, [])
@@ -3363,6 +3373,118 @@ await check('the stream route pushes a running cell\'s output as it arrives', as
   assert.match(text, /"type":"text"/, 'streamed chunks arrive as deltas')
   assert.match(text, /first\\nsecond\\n/, 'the final cell carries the coalesced stream')
 })
+
+
+await check('turn review reverses only agent changes, including deletes, after a mirror reload', async () => {
+  const session = 'journal'
+  const model = new Notebooks({ directory })
+  const send = (action, fields, agent = false) => model.command(session, { action, ...fields }, {}, { note: !agent })
+  const first = (await model.view(session)).cells[0].id
+  await send('updateCell', { id: first, source: 'x = 1' })
+  const original = await send('addCell', { source: 'y = 2' })
+  const second = original.cells[1].id
+  model.startTurn(session)
+  await send('updateCell', { id: first, source: 'x = 2', origin: 'agent' }, true)
+  await send('updateCell', { id: first, source: 'x = 3', origin: 'agent' }, true)
+  await send('deleteCell', { id: second }, true)
+  await send('addCell', { source: 'agent()', origin: 'agent' }, true)
+  const edited = await send('addCell', { source: 'mine()' })
+  model.dispose()
+  const restored = new Notebooks({ directory })
+  try {
+    const { notebookId, revision } = edited
+    const { rounds } = restored.journal(session, { notebookId })
+    assert.equal(rounds.length, 1)
+    assert.equal(rounds[0].changes.length, 3)
+    assert.equal(edited.rounds, undefined)
+    const cmd = { action: 'reviewRound', recordId: rounds[0].id, notebookId, revision, undo: true }
+    await assert.rejects(restored.command(session, { ...cmd, revision: revision - 1 }), /changed/)
+    const result = await restored.command(session, cmd)
+    assert.deepEqual(result.cells.map(c => c.source), ['x = 1', 'y = 2', 'mine()'])
+    assert.equal(result.cells[1].id, second)
+    assert.equal(result.cells[0].unexecuted, true)
+    assert.equal(restored.journal(session, { notebookId }).rounds.length, 0)
+  } finally { restored.dispose() }
+})
+
+await check('turn conflicts are atomic and acceptance never replaces a newer edit', async () => {
+  const session = 'journal-conflict'
+  const { notebookId, cells } = await notebooks.view(session)
+  const id = cells[0].id
+  const agent = command => notebooks.command(session, { ...command, origin: 'agent' }, {}, { note: false })
+  notebooks.startTurn(session)
+  await agent({ action: 'updateCell', id, source: 'one' })
+  notebooks.startTurn(session)
+  await agent({ action: 'updateCell', id, source: 'two' })
+  await agent({ action: 'addCell', source: 'added' })
+  const view = await notebooks.command(session, { action: 'updateCell', id, source: 'newer' })
+  const { rounds } = notebooks.journal(session, { notebookId })
+  assert.equal(rounds.length, 2)
+  const cmd = { action: 'reviewRound', recordId: rounds[0].id, revision: view.revision, notebookId, undo: true }
+  await assert.rejects(notebooks.command(session, cmd), /edited/)
+  const partial = await notebooks.command(session, { ...cmd, id: view.cells[1].id })
+  assert.deepEqual(partial.cells.map(c => c.source), ['newer'])
+  const kept = await notebooks.command(session, { ...cmd, revision: partial.revision, undo: false })
+  assert.equal(kept.cells[0].source, 'newer')
+})
+
+await check('restore requires confirmation, backs up the current page and never executes code', async () => {
+  const session = 'checkpoints'
+  const before = fake.calls.length
+  const { notebookId, revision } = await notebooks.view(session)
+  await notebooks.command(session, { action: 'checkpoint', notebookId, revision, name: 'base' })
+  const { checkpoints } = notebooks.journal(session, { notebookId })
+  const current = await notebooks.command(session, { action: 'addCell', source: 'training()' })
+  const cmd = { action: 'restoreCheckpoint', notebookId, revision: current.revision, recordId: checkpoints[0].id }
+  await assert.rejects(notebooks.command(session, cmd), /Confirm/)
+  const result = await notebooks.command(session, { ...cmd, confirm: true })
+  assert.equal(result.cells.length, 1)
+  assert.equal(notebooks.journal(session, { notebookId }).checkpoints[0].cells[1].source, 'training()')
+  assert.equal(fake.calls.length, before)
+})
+
+await check('experiment source survives history removal and cannot be forged by the panel', async () => {
+  const session = 'experiments'
+  const { notebookId, cells } = await notebooks.view(session)
+  const id = cells[0].id
+  await notebooks.command(session, { action: 'runCell', id, source: 'x = 1' })
+  await notebooks.idle(session)
+  const run = notebooks.runHistory(session, notebookId, id).history[0]
+  const cmd = { action: 'saveExperiment', id, notebookId, revision: notebooks.revision(session), runId: run.runId,
+    name: 'Trial', metrics: '{"score":0.7}', source: 'forged' }
+  await assert.rejects(notebooks.command(session, { ...cmd, params: '{"x":[]}' }), /JSON/)
+  const view = await notebooks.command(session, cmd)
+  const clear = await notebooks.command(session, { action: 'clearHistory', id, notebookId, ifRevision: view.cells[0].rev })
+  const item = notebooks.journal(session, { notebookId, section: 'experiments' }).experiments[0]
+  assert.equal(item.metrics.score, 0.7)
+  assert.equal(item.run.source, 'x = 1')
+  assert.equal(view.experiments, undefined)
+  const copy = await notebooks.command(session, { action: 'copyExperiment', notebookId, recordId: item.id, revision: clear.revision })
+  assert.equal(copy.cells[1].source, 'x = 1')
+  assert.equal(copy.cells[1].outputs.length, 0)
+  // A new host can quote persisted measurements without including the code or outputs.
+  const activity = new NotebookActivity()
+  const model = new Notebooks({ directory, activity })
+  try {
+    const { notebookId, revision } = await model.view(session)
+    const item = model.journal(session, { notebookId, section: 'experiments' }).experiments[0]
+    await model.command(session, { action: 'quoteExperiment', notebookId, revision, recordId: item.id, metrics: 'forged' })
+    const text = activity.message(session).content[0].text
+    assert.match(text, /"score":0.7/)
+    assert.doesNotMatch(text, /x = 1|forged|warning/)
+  } finally { model.dispose() }
+})
+
+await check('recovery and generated cells reject stale kernel selections', async () => {
+  const session = 'recovery'
+  const { notebookId, revision, server, cells } = await notebooks.view(session)
+  await assert.rejects(notebooks.command(session, { action: 'runPlan', notebookId, revision, server,
+    expectedKernelId: 'old', ids: [cells[0].id] }), /Kernel changed/)
+  await assert.rejects(notebooks.command(session, { action: 'addCell', notebookId, server,
+    kernelId: 'old', source: 'bad' }), /Kernel changed/)
+  assert.equal(notebooks.revision(session), revision)
+})
+
 
 watched.dispose()
 notebooks.dispose()

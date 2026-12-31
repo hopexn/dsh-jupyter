@@ -106,6 +106,35 @@ Click **Rerun with dependents** to preselect this cell and its direct and indire
 
 Analysis runs locally on the current page’s Python code in document order, including unsaved drafts. It never runs cells automatically. Dynamic code, variables from other pages and out-of-order execution can make the result incomplete.
 
+### Recover variables and diagnose errors
+
+Open **Notebook tools → Recovery & diagnosis** next to Export, or choose **Review upstream run** in Dependencies. Select the target cell to see its upstream chain, past durations, results from other kernels and possible side effects. Review the selection before running. Code may write files or train a model again.
+
+An idle Python kernel can check up to 100 names and show types, shapes and the first eight DataFrame column names. Missing names may be local. Without a running kernel you can still plan from saved source. Check dynamic code, cross-page state and external files manually.
+
+Click **Diagnose** below an error for suggestions. **Quote for repair in next message** queues the run source, error and diagnostic summary. Preview or remove the reference before asking the agent to fix the error in your next message.
+
+### Review agent edits and restore source
+
+In **Notebook tools → Review**, expand additions, edits and deletions on this page. Accept or undo individual changes or a whole turn. Acceptance removes the review record. Later edits block undo of the affected changes. Review retains up to eight groups per page within 2 MiB, dropping the oldest first.
+
+Enter a name and click **Save checkpoint** to keep sources and cell order. Confirming **Replace page** saves the current source before restoring the selected checkpoint. The newest five snapshots share a 2 MiB limit. Both undo and restore update linked notebook files. Rebuilt cells lose displayed outputs. Variables and file operations performed by running code remain unchanged.
+
+### Generate pandas code and compare profiles
+
+Click **Transform** in a DataFrame and add up to 20 ordered steps using visible text column names. Filter, sort, deduplicate, handle missing values, rename, convert or drop columns, group, pivot or plot. Steps start from the complete live frame, independently of grid filters and sorting. Use unique column names and correct shortened or non-text labels manually.
+
+Click **Insert code** and review the steps, labels and target before running. The code copies the original, assigns to `result` (or `result_copy` for a frame named `result`) and previews 20 rows. Charts require a pandas plotting backend.
+
+In **Data quality**, click **Set baseline**. Refresh after cleaning or inspect another frame on the same page and kernel. Compare shape, missing rates, unique counts, outliers, medians and means by column name. The baseline stays in panel memory. Each profile uses its own column window and sample.
+
+### Track experiments, inspect resources and export reports
+
+- Select a run in cell **History** and click **Save experiment**. Leave fields blank, enter JSON objects, or enter comma-separated variable names and click **Read current scalars**. Each field supports up to 20 entries. Live capture reads finite numbers and booleans from the current idle Python kernel. Values may differ from those at run time.
+- **Notebook tools → Experiments** compares runs, shows snapshots, inserts complete source as a new cell and lets you quote parameters and metrics for the agent. Each page holds up to 30 records within 2 MiB independently of run history. Excerpts may be shortened and images depend on the local cache. Experiments, reviews and checkpoints stay in the local project mirror and are excluded from `.ipynb`.
+- **Resources** shows CPU and memory (requires `psutil`), working volume usage and memory for up to 16 NVIDIA GPUs (requires `pynvml`) on the kernel host. Optional 10-second refresh samples only while this tab is open and Python is idle.
+- **Export report** lets you select saved cells, hide code and download HTML or Markdown. Static results can embed up to 24 MiB of PNG, JPEG, GIF and WebP images. Check stale or sensitive results before sharing. Hiding code leaves output visible.
+
 ### Browse and transfer remote files
 
 Click the folder at the bottom and browse **Project files** on the active server. Click a filename to preview UTF-8 text or open a separate copy of a `.ipynb` notebook. Right-click a file or click **⋯** to download it. To upload, enter the destination folder and click **Upload file**. Existing files are protected. Use the toolbar’s import action for `.ipynb` files.

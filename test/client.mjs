@@ -136,9 +136,9 @@ function loadBundle(ui) {
   let registration
   globalThis.window = { __ModuleLoader__: { load: (spec) => { registration = spec } } }
   // Exercise internal components without exporting them from the installed bundle.
-  let analyze, grid, profile
+  let analyze, grid, profile, features
   // eslint-disable-next-line no-eval
-  eval(source.replace('return { inject, apply }', 'analyze = analyzeDependencies; grid = DataGrid; profile = DataProfile; return { inject, apply }'))
+  eval(source.replace('return { inject, apply }', 'features = { recoveryPlan, recipeCode, reportText, ProfileComparison, Recipe, Resources }; analyze = analyzeDependencies; grid = DataGrid; profile = DataProfile; return { inject, apply }'))
   const slots = []
   const React = makeReact(slots)
   const bundle = registration.factory((name) => {
@@ -163,7 +163,7 @@ function loadBundle(ui) {
   }
   bundle.apply(ctx)
   const component = (name) => registered.slots.find((entry) => entry.spec.name === name)?.Component
-  return { registration, bundle, registered, opened, React, slots, head, component, ctx, analyze, grid, profile }
+  return { registration, bundle, registered, opened, React, slots, head, component, ctx, analyze, grid, profile, features }
 }
 
 /** A view payload shaped exactly like the host's. */
@@ -323,6 +323,8 @@ await check('it registers both dictionaries with every key the UI asks for', () 
     'gridReload', 'gridCopy', 'gridExpand', 'gridShrink', 'gridFilter', 'gridColumn', 'gridApply', 'gridClear',
     'gridAsc', 'gridDesc', 'gridUnsort', 'gridReset', 'gridIndex', 'gridRows', 'gridCols', 'gridPrev', 'gridNext',
     'gridLeft', 'gridRight', 'gridEmpty', 'gridNull', 'gridCopyFail', 'gridLoading', 'gridShort',
+    'notebookTools', 'changes', 'experiments', 'resources', 'exportReport', 'recovery', 'runUpstream', 'diagnose',
+    'undoRound', 'quoteExperiment', 'useValues', 'queueFix', 'transform', 'insertRecipe', 'pinProfile',
     'profileTitle', 'profileOverview', 'profilePairs', 'profileCompare', 'profileAll', 'profileLoading',
     'profileRows', 'profileSample', 'profileUnfiltered', 'profileMissing', 'profileUnique', 'profileOutliers',
     'profileTop', 'profileHelp', 'profilePairHelp', 'profileOversize', 'profileNoData', 'profileNone',
@@ -4145,6 +4147,70 @@ await check('the fold Factory toggles the local output and falls back when a pro
   assert.equal(opened.props['data-open'], 'true')
   assert.equal(byText(opened, 'showLess').props['aria-expanded'], 'true')
 })
+
+
+await check('recovery follows upstream diamonds once in document order and excludes unrelated cells', () => {
+  const cells = ['import pandas as pd', 'df = pd.DataFrame()', 'a = df.copy()', 'b = df.copy()', 'c = 4', 'display(a, b)']
+    .map((source, index) => cellOf({ source, id: 'c' + index }))
+  const plan = page.features.recoveryPlan(cells, 'c5')
+  assert.deepEqual(plan.rows.map(row => row.index), [0, 1, 2, 3, 5])
+  assert.ok(plan.names.includes('pd') && plan.names.includes('df'))
+  assert.ok(!plan.names.includes('c'))
+})
+
+await check('recipes keep free text in literals and preserve the source frame', () => {
+  const value = 'x"\nprint(123)\n#'
+  const result = page.features.recipeCode('df', [
+    { op: 'contains', column: value, value },
+    { op: 'above', column: 'score', value: '1e-2' },
+    { op: 'group', column: 'city', other: 'score', agg: 'sum' },
+  ])
+  assert.match(result, /^result = df\.copy\(\)/)
+  assert.ok(result.includes(JSON.stringify(value)))
+  assert.doesNotMatch(result, /\nprint/)
+  assert.match(result, / > 1e-2\]/)
+  assert.match(result, /groupby\("city", as_index=False\)\["score"\]\.sum\(\)/)
+  assert.match(page.features.recipeCode('result', []), /^result_copy = result\.copy/)
+})
+
+await check('quality comparison aligns by column name and does not guess among duplicate labels', () => {
+  const { profile } = profileSample()
+  const baseline = { profile, name: 'before' }
+  const tree = page.features.ProfileComparison({ t: key => key, name: 'after', baseline, pin() {},
+    profile: { ...profile, columns: [{ ...profile.columns[2], missing: 3 }, profile.columns[0]] } })
+  const rows = findAll(tree, 'tr')
+  assert.match(textOf(rows[1]), /city.*16.67% → 50%/)
+  assert.match(textOf(rows[2]), /rate.*— → 16.67%/)
+})
+
+await check('the recipe dialog inserts reviewed code only on an explicit click', async () => {
+  const inserted = []
+  const render = () => {
+    page.React.reset()
+    return page.features.Recipe({ t: key => key, name: 'df', table: sampleTable().table,
+      close() {}, insert: async code => { inserted.push(code); return true } })
+  }
+  page.slots.length = 0
+  const tree = render()
+  assert.equal(byText(tree, 'insertRecipe').props.disabled, true)
+  byText(tree, 'addStep').props.onClick()
+  assert.equal(inserted.length, 0)
+  await byText(render(), 'insertRecipe').props.onClick()
+  assert.match(inserted[0], /dropna/)
+})
+
+await check('reports respect code visibility and render notebook markup as inert HTML', async () => {
+  const cells = [{ index: 2, cell: cellOf({ source: 'private()', outputs: [{ type: 'text', text: '</pre><script>bad()</script>' }] }) }]
+  const html = await page.features.reportText(cells, '<title>', true, false)
+  assert.doesNotMatch(html, /private\(\)|<script>/)
+  assert.match(html, /&lt;script&gt;/)
+  const md = await page.features.reportText(cells, 'Analysis', false, true)
+  assert.match(md, /private\(\)/)
+  assert.match(md, /### 3/)
+  cells[0].cell.outputs = [{ type: 'image', url: 'https://example.org/img' }]
+  await assert.rejects(page.features.reportText(cells, 'test', true, true), /Image unavailable/)
+})
+
 
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length > 0) {
